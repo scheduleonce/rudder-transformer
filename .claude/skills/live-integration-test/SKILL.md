@@ -36,8 +36,8 @@ merge gate; this suite is additive and asserts on the genuine delivery verdict.
 3. **The transformer** — `src/v0|v1/destinations/<dest>/` or `src/cdk/v2/destinations/<dest>/`: the
    config fields, auth mechanism, and the destination API endpoints (for setup/verify/cleanup steps).
 4. **The live harness contract** — `test/integrations/live/types.ts` (`LiveSpec`, `LiveScenario`,
-   `LiveStep`, `RunContext`), the shared `pollUntil` read-back helper
-   (`test/integrations/live/poll.ts`), and `test/integrations/live/README.md`.
+   `LiveStep`, `RunContext`), the shared `pollUntil` read-back helper from
+   `@rudderstack/integrations-lib/build/live-test`, and `test/integrations/live/README.md`.
 5. **The reference implementation** — read the HubSpot spec end-to-end as the worked example of
    every pattern below. For non-trivial specs it is a **module folder**:
    `destinations/hs/live.ts` is a one-line re-export of `destinations/hs/live/spec.ts`, with helpers
@@ -91,6 +91,15 @@ which is the positional mapping delivery specs implement and the thing that brea
 transform passes through unvalidated (gaec uses a malformed `adjustmentDateTime`) so the item
 survives transform and fails at the API.
 
+**A `dontBatch` retry takes a second step.** The harness does not replay rudder-server's
+one-event-at-a-time redelivery of a job returned with `dontBatch`, so the step that seeds the
+mixed batch only proves which jobs came back for retry, not that the retry resolves. Model the
+redelivery explicitly. Add a step with `metadataOverride: { dontBatch: true }` that seeds only
+the events the first step returned for retry, which is just the rejected ones when the spec
+answers per item, and assert their final verdict. Add a single-bad-event scenario with
+`expectedFailure: {}` beside it, so the whole-batch rejection is covered too.
+`destinations/rokt/live.ts` has both.
+
 **Credential branches need a bad credential, not a broken account.** For a spec's `authExpired` /
 `authRevoked` handling, use `metadataOverride: { secret: { ... } }` to hand one step a credential
 the destination rejects, and assert `expectedFailure: { category: '...' }` — the category, not
@@ -101,12 +110,31 @@ catches as a legacy-path error and never routes through the delivery spec. Where
 the scenario perform one valid delivery first so any such lookup is cached, then fail the next
 step — and keep that warm-up inside the scenario so it does not depend on scenario order.
 
+**A rejection the partner decides is a live scenario; one your transform decides is not.** Where a
+destination's `delivery` spec reads a rejection off the response — a success-range status that
+means "not accepted", an error body on a 200, per
+`.claude/skills/batching-framework-delivery/SKILL.md#when-you-need-this` — the live suite is the
+only place that proves the real API produces it, because the mocked suite asserts against a
+response we wrote ourselves. Pair the happy path with a scenario that makes the *partner* reject:
+seed an id the account does not contain (a random transaction id, a deleted record id) while
+everything else stays valid, and assert the failure. Keep the two adjacent in the spec so the
+contrast is visible — one id resolves against the account, one deliberately does not.
+
+**A partner-side id that must match a real record comes from `resourceIds`.** The rule above about
+literals cuts both ways here: a conversion or transaction id that has to exist in the sandbox
+account is exactly the opaque, account-scoped value `ctx.liveSecret.resourceIds` is for — a literal
+goes stale the moment the account is re-seeded, and `ctx.runId` never matches anything. Use
+`ctx.runId` / a random value only for the negative scenario above, where *not* matching is the
+point. The exception is an id the partner **expires** (a click or session id that only attributes
+within a window): a stored one passes for weeks then fails on every branch at once, so mint it per
+run in a setup `action` and keep only the stable parent ids (offer, campaign) in `resourceIds`.
+
 Give each a stable `id` and a one-line `description`.
 
 **Skip cases that can't be meaningfully delivered live** — pure validation/error cases (bad config,
 missing required field → 400, "more than one match" aborts, unsupported event type). Those are
 contract checks the mocked suite already owns; the live suite verifies real *delivery*, so don't
-port them.
+port them — same who-decides line as above.
 
 ## Stateful cases: setup + verify as steps, teardown declared on the scenario
 
@@ -127,7 +155,7 @@ as ordered steps, and **declare teardown on the scenario** rather than adding a 
   `(ctx) => ({ ... })` factory referenced by both, so the seeded values and the assertion can't
   drift (see `esContactCreateTraits` + `verifyContactProperties`, and `verifyAssociationExists`, in
   `hs/live/verify.ts`). Poll eventually-consistent read-backs with the shared `pollUntil` helper
-  (`live/poll.ts`; `soft: true` returns the last value so the closing `expect(...)` prints a real
+  (`@rudderstack/integrations-lib/build/live-test`; `soft: true` returns the last value so the closing `expect(...)` prints a real
   diff). Read-back is also the
   real check for **batch** writes: a batch endpoint can return `207` (which counts as delivered)
   even when an item fails, so the delivery verdict alone doesn't prove the write landed.
@@ -155,7 +183,7 @@ runs against the previous attempt's state.
 
 ## Credentials — `LIVE_SECRET_<DEST>` (`LiveSecret` shape)
 
-`SecretResolver` reads one env var, `LIVE_SECRET_<DEST>`, a JSON blob:
+`resolveLiveSecret` reads one env var, `LIVE_SECRET_<DEST>`, a JSON blob:
 `{ authType, config, secret?, resourceIds?, oauthRefresh?, readback? }`. `config` merges into
 `destination.Config`; `secret` into `metadata.secret`; `resourceIds` supplies account-scoped ids
 (listId, pixelId, measurementId, …); `readback` holds credentials for `verify` steps.
@@ -181,7 +209,7 @@ plane's `accounts/<dest>_oauth/db-config.json`, so it belongs on the spec, not i
 `DESTINATION_<DEST>_OAUTH` convention does not hold everywhere
 (`google_adwords_remarketing_lists` has a separate `_DM_OAUTH` definition), and a guess that is
 usually right surfaces as an opaque refresh failure instead of a missing declaration. At run time the
-suite starts the **rudder-auth** container (testcontainers, ECR image) and `OAuthTokenResolver` calls
+suite starts the **rudder-auth** container (testcontainers, ECR image) and `LiveOAuthTokenResolver` calls
 exactly that one route — no fallback — then merges the whole returned secret into `metadata.secret`,
 so the transform reads its token under whatever key rudder-auth returns (`accessToken` |
 `access_token`). The OAuth **app** creds come from Vault: the CI job wildcard-imports
@@ -203,7 +231,9 @@ spec.
    filled `LIVE_SECRET_<DEST>` skeleton the developer can paste and fill in — the one thing they
    can't derive from the repo. Placeholders for the secret values, real keys for everything else,
    e.g.:
-   `LIVE_SECRET_HS={"authType":"apiKey","config":{"accessToken":"<private-app-token>"},"readback":{"accessToken":"<private-app-token>"}}`
+   `LIVE_SECRET_HS={"authType":"apiKey","config":{"accessToken":"<private-app-token>","serviceKeyAccessToken":"<service-key>"}}`
+   For HubSpot, `config.accessToken` is the private app token used by setup/read-back helpers and the
+   private-app delivery pass; `config.serviceKeyAccessToken` is used by the service-key delivery pass.
    Include `readback` only if the destination has `verify` steps; add `resourceIds`/`oauthRefresh`
    when the config needs them.
 5. **For each behavior**, add a scenario: a pipeline step whose `seed(ctx)` reproduces the component
@@ -264,7 +294,7 @@ event with `properties` for a conversion, or an audience membership event), swap
 import axios from 'axios';
 import { Agent } from 'https';
 import type { LiveSpec, RunContext } from '../../live/types';
-import { pollUntil } from '../../live/poll';
+import { pollUntil } from '@rudderstack/integrations-lib/build/live-test';
 
 // keepAlive:false so read-back/cleanup sockets don't linger as open handles.
 const agent = new Agent({ keepAlive: false });

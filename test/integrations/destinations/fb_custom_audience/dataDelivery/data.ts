@@ -1,5 +1,6 @@
 import { testScenariosForV1API } from './business';
 import { otherScenariosV1 } from './other';
+import { secret1 } from '../maskedSecrets';
 
 export const existingTestData = [
   {
@@ -19,7 +20,7 @@ export const existingTestData = [
             'test-dest-response-key': 'successResponse',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           userId: '',
           body: {
@@ -103,7 +104,7 @@ export const existingTestData = [
             'test-dest-response-key': 'permissionMissingError',
           },
           params: {
-            access_token: 'BCD',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -186,7 +187,7 @@ export const existingTestData = [
             'test-dest-response-key': 'audienceUnavailableError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -256,7 +257,7 @@ export const existingTestData = [
             'test-dest-response-key': 'audienceDeletedError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -325,7 +326,7 @@ export const existingTestData = [
             'test-dest-response-key': 'failedToUpdateAudienceError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -395,7 +396,7 @@ export const existingTestData = [
             'test-dest-response-key': 'parameterExceededError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -464,7 +465,7 @@ export const existingTestData = [
             'test-dest-response-key': 'tooManyCallsError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -533,7 +534,7 @@ export const existingTestData = [
             'test-dest-response-key': 'code200PermissionError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -603,7 +604,7 @@ export const existingTestData = [
             'test-dest-response-key': 'accessTokenInvalidError',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -678,7 +679,7 @@ export const existingTestData = [
             'test-dest-response-key': 'messagingTOSNotAccepted',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {
@@ -733,6 +734,77 @@ export const existingTestData = [
   },
   {
     name: 'fb_custom_audience',
+    description: 'should abort when facebook responds with permission denied error code 10',
+    feature: 'dataDelivery',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: {
+          version: '1',
+          type: 'REST',
+          method: 'DELETE',
+          endpoint: 'https://graph.facebook.com/v25.0/aud1/users',
+          headers: {
+            'test-dest-response-key': 'audiencePermissionDenied',
+          },
+          params: {
+            access_token: secret1,
+          },
+          body: {
+            JSON: {
+              payload: {
+                is_raw: true,
+                data_source: {
+                  sub_type: 'ANYTHING',
+                },
+                schema: ['DOBY', 'PHONE', 'GEN', 'FI', 'MADID', 'ZIP', 'ST', 'COUNTRY'],
+                data: [['2013', '@09432457768', 'f', 'Ms.', 'ABC', 'ZIP ', '123abc ', 'IN']],
+              },
+            },
+            XML: {},
+            JSON_ARRAY: {},
+            FORM: {},
+          },
+          files: {},
+        },
+      },
+    },
+    output: {
+      response: {
+        status: 400,
+        body: {
+          output: {
+            destinationResponse: {
+              error: {
+                code: 10,
+                fbtrace_id: 'fbtrace_id',
+                message:
+                  'This audience is not eligible for marketing messages processing. Verify that the ad account and calling app are permitted to manage subscriber lists.',
+                type: 'OAuthException',
+              },
+              status: 400,
+            },
+            message:
+              'This audience is not eligible for marketing messages processing. Verify that the ad account and calling app are permitted to manage subscriber lists.. Facebook responded with error code: 10',
+            statTags: {
+              destType: 'FB_CUSTOM_AUDIENCE',
+              destinationId: 'Non-determininable',
+              errorCategory: 'network',
+              errorType: 'aborted',
+              feature: 'dataDelivery',
+              implementation: 'native',
+              module: 'destination',
+              workspaceId: 'Non-determininable',
+            },
+            status: 400,
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'fb_custom_audience',
     description: 'user deletion failed due expired access token error',
     feature: 'dataDelivery',
     module: 'destination',
@@ -748,7 +820,7 @@ export const existingTestData = [
             'test-dest-response-key': 'accessTokenInvalidError-2',
           },
           params: {
-            access_token: 'ABC',
+            access_token: secret1,
           },
           body: {
             JSON: {

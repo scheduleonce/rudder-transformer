@@ -1,20 +1,26 @@
 import Koa from 'koa';
+import axios, { AxiosError } from 'axios';
 import bodyParser from 'koa-bodyparser';
 import request from 'supertest';
 import { Command } from 'commander';
 import { createHttpTerminator } from 'http-terminator';
 import type { Server } from 'http';
+import { join } from 'path';
 import { configureBatchProcessingDefaults } from '@rudderstack/integrations-lib';
+import {
+  discoverLiveSpecs,
+  LiveOAuthTokenResolver,
+  LiveRudderAuthContainer,
+  resolveLiveSecret,
+  retryUntilPasses,
+} from '@rudderstack/integrations-lib/build/live-test';
 import { applicationRoutes } from '../../src/routes/index';
-import { getEnrolledDestinations } from './live/registry';
-import { SecretResolver } from './live/secretResolver';
 import { RunContextImpl } from './live/runContext';
 import { runPipelineStep } from './live/runPipelineStep';
-import { retryUntilPasses } from './live/poll';
-import { OAuthTokenResolver } from './live/oauthTokenResolver';
-import { RudderAuthContainer } from './live/rudderAuthContainer';
+import { readString } from './live/coerce';
 import { EnvManager, EnvOverride } from './envUtils';
-import type { LiveSecret, EnrolledDestination } from './live/types';
+import { LiveSecretSchema } from './live/types';
+import type { LiveSecret, EnrolledDestination, LiveSpec } from './live/types';
 
 describe('Live Integration Test Suite', () => {
   // npm run test:live
@@ -46,11 +52,17 @@ describe('Live Integration Test Suite', () => {
     }
   });
 
-  const resolver = new SecretResolver();
   const agent = () => request(server);
-  let tokenResolver: OAuthTokenResolver | undefined;
+  let tokenResolver: LiveOAuthTokenResolver | undefined;
 
-  const enrolledDestinations: EnrolledDestination[] = getEnrolledDestinations(opts.destination);
+  const enrolledDestinations: EnrolledDestination[] = discoverLiveSpecs<LiveSpec>({
+    layout: {
+      kind: 'directory',
+      dir: join(__dirname, 'destinations'),
+      specFile: 'live',
+    },
+    filter: opts.destination,
+  }).map(({ name, spec }) => ({ destination: name, spec }));
   // eslint-disable-next-line no-console
   console.log(
     `[live] resolved ${enrolledDestinations.length} destination(s): ` +
@@ -62,16 +74,18 @@ describe('Live Integration Test Suite', () => {
   }
 
   // Manage the rudder-auth container when an OAuth destination is enrolled; it forwards only the
-  // enrolled OAuth destinations' credentials (see RudderAuthContainer).
+  // enrolled OAuth destinations' credentials.
   const oauthDestinations = enrolledDestinations
     .filter((d) => d.spec.authType === 'oauth')
     .map((d) => d.destination);
   const hasOAuthDestination = oauthDestinations.length > 0;
-  const authContainer = new RudderAuthContainer(oauthDestinations);
+  const authContainer = new LiveRudderAuthContainer({
+    entries: oauthDestinations.map((name) => ({ name, category: 'destination' })),
+  });
   beforeAll(async () => {
     if (hasOAuthDestination) {
       const rudderAuthUrl = await authContainer.start();
-      tokenResolver = new OAuthTokenResolver(rudderAuthUrl);
+      tokenResolver = new LiveOAuthTokenResolver(rudderAuthUrl);
     }
   }, 900000);
   afterAll(async () => {
@@ -91,7 +105,7 @@ describe('Live Integration Test Suite', () => {
   // destinations in one jest process would need this moved into a beforeAll to keep one
   // unprovisioned secret from taking the others down with it.
   describe.each(enrolledDestinations)('$destination', ({ destination, spec }) => {
-    const liveSecret: LiveSecret = resolver.resolve(destination);
+    const liveSecret: LiveSecret = resolveLiveSecret(destination, { schema: LiveSecretSchema });
 
     // Applied around the whole destination rather than per scenario: the flags a live spec names
     // gate the transform and delivery paths themselves, so every scenario has to run under them.
@@ -131,12 +145,13 @@ describe('Live Integration Test Suite', () => {
         }
         // Merge rudder-auth's refreshed secret wholesale (mirroring rudder-server) so each
         // transform finds its token under whatever key it reads (accessToken | access_token).
-        const secret = await tokenResolver.resolveSecret(
-          destination,
-          liveSecret,
-          spec.oauthVersion ?? 'v0',
-          spec.accountDefinition,
-        );
+        const secret = await tokenResolver.resolveSecret({
+          name: destination,
+          category: 'destination',
+          version: spec.oauthVersion ?? 'v0',
+          oauthRefresh: liveSecret.oauthRefresh,
+          accountDefinition: spec.accountDefinition,
+        });
         liveSecret.secret = { ...(liveSecret.secret ?? {}), ...secret };
       }
     });
@@ -163,6 +178,14 @@ describe('Live Integration Test Suite', () => {
       const ctx = new RunContextImpl({ liveSecret });
       const scenarioConfig =
         scenario.configOverride?.(destinationConfig, liveSecret) ?? destinationConfig;
+      // rudder-server attaches the connected account to the destination; mirror it from the spec's
+      // declared account definition so transforms that branch on it see the production shape.
+      const deliveryAccount = spec.accountDefinition
+        ? {
+            id: readString(scenarioConfig.rudderAccountId, `live-${destination}-account`),
+            accountDefinitionName: spec.accountDefinition.name,
+          }
+        : undefined;
 
       const envManager = new EnvManager();
 
@@ -209,46 +232,84 @@ describe('Live Integration Test Suite', () => {
         }
       };
 
-      test.each(scenario.steps)(
-        'step: $name',
-        async (step) => {
-          failIfSkipped(`step "${step.name}"`);
-          try {
-            // Steps run in declared order; dispatch by discriminant — action = direct API side
-            // effect, verify = read-back assertion, pipeline = seed -> transform -> deliver -> assert.
-            switch (step.stepType) {
-              case 'action':
-                await step.run(ctx);
-                return;
-              case 'verify':
-                await step.check(ctx);
-                return;
-              case 'pipeline':
-                await runPipelineStep({
-                  destination,
-                  scenarioId: scenario.id,
-                  step,
-                  ctx,
-                  config: scenarioConfig,
-                  connection,
-                  http: {
-                    post: async (url, body) => agent().post(url).send(body),
-                  },
-                });
-                return;
-              default: {
-                // Exhaustive discriminated-union check: adding a new step type without a case here
-                // becomes a compile error rather than a silent no-op.
-                const exhaustive: never = step;
-                throw new Error(`[live] unknown step type: ${JSON.stringify(exhaustive)}`);
+      scenario.steps.forEach((step) =>
+        test(
+          `step: ${step.name}`,
+          async () => {
+            failIfSkipped(`step "${step.name}"`);
+            try {
+              // Steps run in declared order; dispatch by discriminant — action = direct API side
+              // effect, verify = read-back assertion, pipeline = seed -> transform -> deliver -> assert.
+              switch (step.stepType) {
+                case 'action':
+                  await step.run(ctx);
+                  return;
+                case 'verify':
+                  await step.check(ctx);
+                  return;
+                case 'pipeline':
+                  await runPipelineStep({
+                    destination,
+                    scenarioId: scenario.id,
+                    step,
+                    ctx,
+                    config: scenarioConfig,
+                    connection,
+                    deliveryAccount,
+                    http: {
+                      post: async (url, body, onVendorResponse) => {
+                        if (!onVendorResponse) return agent().post(url).send(body);
+                        // Keep the last vendor reply; each /proxy delivery is expected to make one vendor call.
+                        const interceptorId = axios.interceptors.response.use(
+                          (response) => {
+                            onVendorResponse({
+                              status: response.status,
+                              body: response.data,
+                              request: {
+                                headers: response.config.headers,
+                                data: response.config.data,
+                              },
+                            });
+                            return response;
+                          },
+                          (error: AxiosError) => {
+                            if (error.response) {
+                              onVendorResponse({
+                                status: error.response.status,
+                                body: error.response.data,
+                                request: {
+                                  headers: error.config?.headers,
+                                  data: error.config?.data,
+                                },
+                              });
+                            }
+                            throw error;
+                          },
+                        );
+                        try {
+                          return await agent().post(url).send(body);
+                        } finally {
+                          axios.interceptors.response.eject(interceptorId);
+                        }
+                      },
+                    },
+                  });
+                  return;
+                default: {
+                  // Exhaustive discriminated-union check: adding a new step type without a case here
+                  // becomes a compile error rather than a silent no-op.
+                  const exhaustive: never = step;
+                  throw new Error(`[live] unknown step type: ${JSON.stringify(exhaustive)}`);
+                }
               }
+            } catch (err) {
+              scenarioFailed = true;
+              throw err;
             }
-          } catch (err) {
-            scenarioFailed = true;
-            throw err;
-          }
-        },
-        120000,
+          },
+          // A step can ask for more time (e.g. a setup that waits for a slow search index).
+          step.timeoutMs ?? 120000,
+        ),
       );
 
       // The scenario's common trailing read-back: framework owns the polling, retrying the

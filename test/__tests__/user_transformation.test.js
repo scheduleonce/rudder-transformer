@@ -283,6 +283,45 @@ describe("User transformation", () => {
     expect(output).toEqual(expectedData);
   });
 
+  it("sends the events' workspace id with the transformation and library code lookups", async () => {
+    const versionId = randomID();
+    const libraryVersionId = randomID();
+    const workspaceId = "workspace-1";
+    const events = [
+      {
+        message: { messageId: "message-1", type: "track", event: "event-1" },
+        metadata: { messageId: "message-1", workspaceId }
+      }
+    ];
+    const transformationBody = {
+      codeVersion: "1",
+      name,
+      versionId,
+      workspaceId,
+      code: `
+        export function transformEvent(event) {
+          return event;
+        }
+      `
+    };
+    const libraryBody = { name: "lib", code: "export function noop() {}" };
+    fetch.mockImplementation(async url => ({
+      status: 200,
+      json: jest
+        .fn()
+        .mockResolvedValue(
+          url.includes("/transformationLibrary/") ? libraryBody : transformationBody
+        )
+    }));
+
+    await userTransformHandler(events, versionId, [libraryVersionId]);
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      `https://api.rudderlabs.com/transformation/getByVersionId?versionId=${versionId}&workspaceId=${workspaceId}`,
+      `https://api.rudderlabs.com/transformationLibrary/getByVersionId?versionId=${libraryVersionId}&workspaceId=${workspaceId}`
+    ]);
+  });
+
   it(`Simple ${name} async test for V1 transformation - transformBatch returning an array containing error`, async () => {
     const versionId = randomID();
     const libraryVersionId = randomID();
@@ -1270,6 +1309,43 @@ describe("User transformation with IVM cache", () => {
     if (ivmCacheManager && ivmCacheManager.clear) {
       ivmCacheManager.clear().catch(() => {}); // Clear cache but don't fail tests
     }
+  });
+
+  it('keeps log available in a V1 fail-open branch after a cache hit', async () => {
+    const versionId = randomID();
+    const inputData = require(`./data/${integration}_input.json`);
+    const respBody = {
+      versionId,
+      codeVersion: "1",
+      name: "Jev fail-open log regression",
+      code: `
+        export async function transformEvent(event) {
+          try {
+            throw new Error('Jev unavailable');
+          } catch (error) {
+            log('Jev classification failed; returning original event');
+            return event;
+          }
+        }
+      `
+    };
+    const transformerUrl = `https://api.rudderlabs.com/transformation/getByVersionId?versionId=${versionId}`;
+    when(fetch)
+      .calledWith(transformerUrl)
+      .mockResolvedValue({
+        status: 200,
+        json: jest.fn().mockResolvedValue(respBody)
+      });
+    const expectedOutput = inputData.map(({ message }) => ({
+      transformedEvent: message,
+      metadata: {}
+    }));
+
+    const output = await userTransformHandler(inputData, versionId, []);
+    const outputCached = await userTransformHandler(inputData, versionId, []);
+
+    expect(output).toEqual(expectedOutput);
+    expect(outputCached).toEqual(expectedOutput);
   });
 
   it(`Simple ${name} async fetchV2 test for V1 transformation - transformEvent`, async () => {

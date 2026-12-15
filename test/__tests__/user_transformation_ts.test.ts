@@ -40,4 +40,65 @@ describe('User Transform Service', () => {
 
     expect(output).toEqual(expectedData);
   });
+
+  it('executes a codeVersion 1 fail-open catch with the sandbox log function', async () => {
+    const [inputEvent] = require(`./data/${integration}_filter_input.json`);
+    const codeRevision = {
+      codeVersion: '1',
+      name,
+      code: `export async function transformEvent(event) {
+                try {
+                  throw new Error('Jev unavailable');
+                } catch (error) {
+                  log('Jev classification failed:', error.message);
+                  return event;
+                }
+              }
+            `,
+    };
+
+    const output = await UserTransformService.testTransformRoutine(
+      [inputEvent],
+      codeRevision,
+      [],
+      [],
+      true,
+    );
+
+    expect(output).toEqual({
+      status: 200,
+      body: {
+        transformedEvents: [
+          {
+            transformedEvent: inputEvent.message,
+            metadata: inputEvent.metadata,
+          },
+        ],
+        logs: ['Log: Jev classification failed: Jev unavailable'],
+      },
+    });
+  });
+  // A 400 per event, not a retryable status: rudder-server would otherwise retry the batch forever.
+  it('answers a batch whose events name different workspaces with a 400 per event and no lookup', async () => {
+    (fetch as jest.MockedFunction<typeof fetch>).mockClear();
+    const event = (messageId: string, workspaceId: string) => ({
+      message: { messageId, type: 'track', event: 'e' },
+      metadata: { messageId, workspaceId, sourceId: 'src', destinationId: 'dst' },
+      destination: { Transformations: [{ VersionID: 'mixed-workspaces-version' }] },
+    });
+
+    const output = await UserTransformService.transformRoutine([
+      event('m1', 'workspace-a'),
+      event('m2', 'workspace-b'),
+    ] as any);
+
+    expect(output.retryStatus).toBe(200);
+    expect(
+      output.transformedEvents.map(({ statusCode, error }) => ({ statusCode, error })),
+    ).toEqual([
+      { statusCode: 400, error: 'Error: Events in a batch must belong to a single workspace' },
+      { statusCode: 400, error: 'Error: Events in a batch must belong to a single workspace' },
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

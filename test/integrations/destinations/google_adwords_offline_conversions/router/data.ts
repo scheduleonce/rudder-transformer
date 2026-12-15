@@ -1,9 +1,223 @@
 import { authHeader1, secret1, secret3, secret401Test } from '../maskedSecrets';
 import { timestampMock } from '../mocks';
+import sha256 from 'sha256';
 
 const API_VERSION = 'v25';
 
 export const data = [
+  {
+    id: 'gaoc_router_workspace_email_normalization',
+    name: 'google_adwords_offline_conversions',
+    description:
+      'Only the opted-in workspace normalizes Gmail email on click and store conversions',
+    feature: 'router',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: {
+          input: [
+            {
+              message: {
+                type: 'track',
+                event: 'Email Click',
+                originalTimestamp: '2019-10-14T11:15:18.299Z',
+                context: { traits: { email: ' Jane.Doe+ads@GMail.com ' } },
+                properties: { conversionDateTime: '2022-01-01 12:32:45-08:00' },
+              },
+              metadata: {
+                secret: { access_token: secret1, refresh_token: 'efgh5678' },
+                workspaceId: 'workspace-enabled',
+              },
+              destination: {
+                Config: {
+                  customerId: '111-222-3333',
+                  subAccount: true,
+                  loginCustomerId: 'login-customer-id',
+                  eventsToOfflineConversionsTypeMapping: [{ from: 'Email Click', to: 'click' }],
+                  eventsToConversionsNamesMapping: [{ from: 'Email Click', to: 'Sign-up - click' }],
+                  hashUserIdentifier: true,
+                  defaultUserIdentifier: 'email',
+                  validateOnly: false,
+                },
+              },
+            },
+            {
+              message: {
+                type: 'track',
+                event: 'Email Store',
+                timestamp: '2022-01-01T12:32:45Z',
+                context: { traits: { email: ' Jane.Doe+ads@GMail.com ' } },
+                properties: { revenue: 100, currency: 'USD' },
+              },
+              metadata: {
+                secret: { access_token: secret1, refresh_token: 'efgh5678' },
+                workspaceId: 'workspace-other',
+              },
+              destination: {
+                Config: {
+                  customerId: '111-222-3333',
+                  subAccount: true,
+                  loginCustomerId: 'login-customer-id',
+                  eventsToOfflineConversionsTypeMapping: [{ from: 'Email Store', to: 'store' }],
+                  eventsToConversionsNamesMapping: [{ from: 'Email Store', to: 'Sign-up - click' }],
+                  hashUserIdentifier: true,
+                  defaultUserIdentifier: 'email',
+                  validateOnly: false,
+                },
+              },
+            },
+          ],
+          destType: 'google_adwords_offline_conversions',
+        },
+        method: 'POST',
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: {
+          output: [
+            {
+              batchedRequest: {
+                version: '1',
+                type: 'REST',
+                method: 'POST',
+                endpoint: `https://googleads.googleapis.com/${API_VERSION}/customers/1112223333:uploadClickConversions`,
+                endpointPath: 'uploadClickConversions',
+                headers: {
+                  Authorization: authHeader1,
+                  'Content-Type': 'application/json',
+                  'login-customer-id': 'logincustomerid',
+                },
+                params: {
+                  event: 'Sign-up - click',
+                  customerId: '1112223333',
+                  properties: { conversionDateTime: '2022-01-01 12:32:45-08:00' },
+                },
+                body: {
+                  JSON: {
+                    conversions: [
+                      {
+                        conversionDateTime: '2022-01-01 12:32:45-08:00',
+                        conversionAction: 'customers/1112223333/conversionActions/848898416',
+                        userIdentifiers: [{ hashedEmail: sha256('janedoe@gmail.com') }],
+                        consent: { adPersonalization: 'UNSPECIFIED', adUserData: 'UNSPECIFIED' },
+                      },
+                    ],
+                    partialFailure: true,
+                  },
+                  JSON_ARRAY: {},
+                  XML: {},
+                  FORM: {},
+                },
+                files: {},
+              },
+              metadata: [
+                {
+                  secret: { access_token: secret1, refresh_token: 'efgh5678' },
+                  workspaceId: 'workspace-enabled',
+                },
+              ],
+              destination: {
+                Config: {
+                  customerId: '111-222-3333',
+                  subAccount: true,
+                  loginCustomerId: 'login-customer-id',
+                  eventsToOfflineConversionsTypeMapping: [{ from: 'Email Click', to: 'click' }],
+                  eventsToConversionsNamesMapping: [{ from: 'Email Click', to: 'Sign-up - click' }],
+                  hashUserIdentifier: true,
+                  defaultUserIdentifier: 'email',
+                  validateOnly: false,
+                },
+              },
+              batched: true,
+              statusCode: 200,
+            },
+            {
+              batchedRequest: {
+                version: '1',
+                type: 'REST',
+                method: 'POST',
+                endpoint: `https://googleads.googleapis.com/${API_VERSION}/customers/1112223333/offlineUserDataJobs`,
+                endpointPath: 'offlineUserDataJobs',
+                headers: {
+                  Authorization: authHeader1,
+                  'Content-Type': 'application/json',
+                  'login-customer-id': 'logincustomerid',
+                },
+                params: { event: 'Sign-up - click', customerId: '1112223333' },
+                body: {
+                  JSON: {
+                    event: '1112223333',
+                    isStoreConversion: true,
+                    createJobPayload: {
+                      job: {
+                        type: 'STORE_SALES_UPLOAD_FIRST_PARTY',
+                        storeSalesMetadata: {
+                          loyaltyFraction: '1',
+                          transaction_upload_fraction: '1',
+                        },
+                      },
+                    },
+                    addConversionPayload: {
+                      operations: [
+                        {
+                          create: {
+                            transaction_attribute: {
+                              transaction_amount_micros: '100000000',
+                              currency_code: 'USD',
+                              transaction_date_time: '2019-10-14 16:45:18+05:30',
+                              conversion_action: 'customers/1112223333/conversionActions/848898416',
+                            },
+                            userIdentifiers: [{ hashedEmail: sha256('Jane.Doe+ads@GMail.com') }],
+                            consent: {
+                              adPersonalization: 'UNSPECIFIED',
+                              adUserData: 'UNSPECIFIED',
+                            },
+                          },
+                        },
+                      ],
+                      enable_partial_failure: false,
+                      enable_warnings: false,
+                      validate_only: false,
+                    },
+                    executeJobPayload: { validate_only: false },
+                  },
+                  JSON_ARRAY: {},
+                  XML: {},
+                  FORM: {},
+                },
+                files: {},
+              },
+              metadata: [
+                {
+                  secret: { access_token: secret1, refresh_token: 'efgh5678' },
+                  workspaceId: 'workspace-other',
+                },
+              ],
+              destination: {
+                Config: {
+                  customerId: '111-222-3333',
+                  subAccount: true,
+                  loginCustomerId: 'login-customer-id',
+                  eventsToOfflineConversionsTypeMapping: [{ from: 'Email Store', to: 'store' }],
+                  eventsToConversionsNamesMapping: [{ from: 'Email Store', to: 'Sign-up - click' }],
+                  hashUserIdentifier: true,
+                  defaultUserIdentifier: 'email',
+                  validateOnly: false,
+                },
+              },
+              batched: true,
+              statusCode: 200,
+            },
+          ],
+        },
+      },
+    },
+    mockFns: timestampMock,
+    envOverrides: { GAOC_EMAIL_NORMALIZATION: 'workspace-enabled' },
+  },
   {
     id: 'gaoc_router_test_searchstream_401_error',
     name: 'google_adwords_offline_conversions',
@@ -1475,6 +1689,9 @@ export const data = [
                   value: 123.05,
                   currency: 'USD',
                   order_id: '12343-4886-294995',
+                  merchantId: '123456789',
+                  feedCountryCode: 'US',
+                  feedLanguageCode: 'en',
                   products: [
                     {
                       sku: 'C2302100',
@@ -1496,10 +1713,241 @@ export const data = [
                 },
                 jobId: 1,
                 userId: 'u1',
+                workspaceId: 'workspace-item-attribution',
               },
               destination: {
                 Config: {
                   // customerId: '962-581-2972',
+                  customerId: '{{ event.context.account_mcc || "1234556775" }}',
+                  subAccount: false,
+                  loginCustomerId: '{{ event.context.account_mcc || "1234556775" }}',
+                  eventsToOfflineConversionsTypeMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'store',
+                    },
+                  ],
+                  eventsToConversionsNamesMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'Store sales',
+                    },
+                  ],
+                  UserIdentifierSource: 'FIRST_PARTY',
+                  conversionEnvironment: 'none',
+                  defaultUserIdentifier: 'email',
+                  hashUserIdentifier: true,
+                  validateOnly: false,
+                  eventDelivery: false,
+                  eventDeliveryTS: 1715104236592,
+                  rudderAccountId: '25u5whFH7gVTnCiAjn4ykoCLGoC',
+                },
+              },
+            },
+            {
+              message: {
+                type: 'track',
+                event: 'Order Completed',
+                sentAt: '2024-05-09T00:02:48.319Z',
+                userId: '7fe0de4847f6dafb0cba694ef725404a',
+                channel: 'sources',
+                context: {
+                  traits: {
+                    email: 'johnwick@gmail.com',
+                    address: {
+                      city: 'homestead',
+                      state: 'fl',
+                      country: 'usa',
+                      postalCode: '33032',
+                    },
+                    lastName: 'wick',
+                    firstName: 'john',
+                  },
+                },
+                messageId: 'flag-off-store-sales-item-attribution',
+                originalTimestamp: '2024-05-09T00:02:48.319Z',
+                anonymousId: '00000000000000000000000000',
+                properties: {
+                  value: 123.05,
+                  currency: 'USD',
+                  order_id: 'flag-off-order',
+                  merchantId: '123456789',
+                  item_id: 'flat-item',
+                  products: [
+                    {
+                      sku: 'C2302100',
+                      quantity: '1',
+                    },
+                  ],
+                  conversionDateTime: '2024-05-07 17:27:28-00:00',
+                },
+              },
+              metadata: {
+                secret: {
+                  access_token: secret1,
+                  refresh_token: 'efgh5678',
+                  developer_token: secret3,
+                },
+                jobId: 2,
+                userId: 'u1',
+                workspaceId: 'non-matching-workspace',
+              },
+              destination: {
+                Config: {
+                  customerId: '{{ event.context.account_mcc || "1234556775" }}',
+                  subAccount: false,
+                  loginCustomerId: '{{ event.context.account_mcc || "1234556775" }}',
+                  eventsToOfflineConversionsTypeMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'store',
+                    },
+                  ],
+                  eventsToConversionsNamesMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'Store sales',
+                    },
+                  ],
+                  UserIdentifierSource: 'FIRST_PARTY',
+                  conversionEnvironment: 'none',
+                  defaultUserIdentifier: 'email',
+                  hashUserIdentifier: true,
+                  validateOnly: false,
+                  eventDelivery: false,
+                  eventDeliveryTS: 1715104236592,
+                  rudderAccountId: '25u5whFH7gVTnCiAjn4ykoCLGoC',
+                },
+              },
+            },
+            {
+              message: {
+                type: 'track',
+                event: 'Order Completed',
+                sentAt: '2024-05-09T00:02:48.319Z',
+                userId: '7fe0de4847f6dafb0cba694ef725404a',
+                channel: 'sources',
+                context: {
+                  traits: {
+                    email: 'johnwick@gmail.com',
+                    address: {
+                      city: 'homestead',
+                      state: 'fl',
+                      country: 'usa',
+                      postalCode: '33032',
+                    },
+                    lastName: 'wick',
+                    firstName: 'john',
+                  },
+                },
+                messageId: 'gate-failure-store-sales-item-attribution',
+                originalTimestamp: '2024-05-09T00:02:48.319Z',
+                anonymousId: '00000000000000000000000000',
+                properties: {
+                  value: 123.05,
+                  currency: 'USD',
+                  order_id: 'gate-failure-order',
+                  item_id: 'flat-item',
+                  products: [
+                    {
+                      sku: 'C2302100',
+                      quantity: '1',
+                    },
+                  ],
+                  conversionDateTime: '2024-05-07 17:27:28-00:00',
+                },
+              },
+              metadata: {
+                secret: {
+                  access_token: secret1,
+                  refresh_token: 'efgh5678',
+                  developer_token: secret3,
+                },
+                jobId: 3,
+                userId: 'u1',
+                workspaceId: 'workspace-item-attribution',
+              },
+              destination: {
+                Config: {
+                  customerId: '{{ event.context.account_mcc || "1234556775" }}',
+                  subAccount: false,
+                  loginCustomerId: '{{ event.context.account_mcc || "1234556775" }}',
+                  eventsToOfflineConversionsTypeMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'store',
+                    },
+                  ],
+                  eventsToConversionsNamesMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'Store sales',
+                    },
+                  ],
+                  UserIdentifierSource: 'FIRST_PARTY',
+                  conversionEnvironment: 'none',
+                  defaultUserIdentifier: 'email',
+                  hashUserIdentifier: true,
+                  validateOnly: false,
+                  eventDelivery: false,
+                  eventDeliveryTS: 1715104236592,
+                  rudderAccountId: '25u5whFH7gVTnCiAjn4ykoCLGoC',
+                },
+              },
+            },
+            {
+              message: {
+                type: 'track',
+                event: 'Order Completed',
+                sentAt: '2024-05-09T00:02:48.319Z',
+                userId: '7fe0de4847f6dafb0cba694ef725404a',
+                channel: 'sources',
+                context: {
+                  traits: {
+                    email: 'johnwick@gmail.com',
+                    address: {
+                      city: 'homestead',
+                      state: 'fl',
+                      country: 'usa',
+                      postalCode: '33032',
+                    },
+                    lastName: 'wick',
+                    firstName: 'john',
+                  },
+                },
+                messageId: 'multi-item-store-sales-item-attribution',
+                originalTimestamp: '2024-05-09T00:02:48.319Z',
+                anonymousId: '00000000000000000000000000',
+                properties: {
+                  value: 123.05,
+                  currency: 'USD',
+                  order_id: 'multi-item-order',
+                  merchantId: '123456789',
+                  item_id: 'flat-item',
+                  products: [
+                    {
+                      product_id: 'P1001',
+                      quantity: '2',
+                    },
+                    {
+                      sku: 'S2002',
+                    },
+                  ],
+                  conversionDateTime: '2024-05-07 17:27:28-00:00',
+                },
+              },
+              metadata: {
+                secret: {
+                  access_token: secret1,
+                  refresh_token: 'efgh5678',
+                  developer_token: secret3,
+                },
+                jobId: 4,
+                userId: 'u1',
+                workspaceId: 'workspace-item-attribution',
+              },
+              destination: {
+                Config: {
                   customerId: '{{ event.context.account_mcc || "1234556775" }}',
                   subAccount: false,
                   loginCustomerId: '{{ event.context.account_mcc || "1234556775" }}',
@@ -1574,6 +2022,13 @@ export const data = [
                               order_id: '12343-4886-294995',
                               currency_code: 'USD',
                               transaction_date_time: '2019-10-14 16:45:18+05:30',
+                              item_attribute: {
+                                item_id: 'C2302100',
+                                merchant_id: 123456789,
+                                country_code: 'US',
+                                language_code: 'en',
+                                quantity: 1,
+                              },
                               conversion_action: 'customers/1234556775/conversionActions/948898416',
                             },
                             userIdentifiers: [
@@ -1610,6 +2065,206 @@ export const data = [
                   },
                   jobId: 1,
                   userId: 'u1',
+                  workspaceId: 'workspace-item-attribution',
+                },
+              ],
+              destination: {
+                Config: {
+                  // customerId: '962-581-2972',
+                  customerId: '1234556775',
+                  subAccount: false,
+                  loginCustomerId: '1234556775',
+                  eventsToOfflineConversionsTypeMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'store',
+                    },
+                  ],
+                  eventsToConversionsNamesMapping: [
+                    {
+                      from: 'Order Completed',
+                      to: 'Store sales',
+                    },
+                  ],
+                  UserIdentifierSource: 'FIRST_PARTY',
+                  conversionEnvironment: 'none',
+                  defaultUserIdentifier: 'email',
+                  hashUserIdentifier: true,
+                  validateOnly: false,
+                  eventDelivery: false,
+                  eventDeliveryTS: 1715104236592,
+                  rudderAccountId: '25u5whFH7gVTnCiAjn4ykoCLGoC',
+                },
+              },
+              batched: true,
+              statusCode: 200,
+            },
+            {
+              batchedRequest: {
+                version: '1',
+                type: 'REST',
+                method: 'POST',
+                endpoint: `https://googleads.googleapis.com/${API_VERSION}/customers/1234556775/offlineUserDataJobs`,
+                endpointPath: 'offlineUserDataJobs',
+                headers: {
+                  Authorization: authHeader1,
+                  'Content-Type': 'application/json',
+                },
+                params: {
+                  event: 'Store sales',
+                  customerId: '1234556775',
+                },
+                body: {
+                  JSON: {
+                    event: '1234556775',
+                    isStoreConversion: true,
+                    createJobPayload: {
+                      job: {
+                        type: 'STORE_SALES_UPLOAD_FIRST_PARTY',
+                        storeSalesMetadata: {
+                          loyaltyFraction: '1',
+                          transaction_upload_fraction: '1',
+                        },
+                      },
+                    },
+                    addConversionPayload: {
+                      operations: [
+                        {
+                          create: {
+                            transaction_attribute: {
+                              transaction_amount_micros: '123050000',
+                              order_id: 'flag-off-order',
+                              currency_code: 'USD',
+                              transaction_date_time: '2019-10-14 16:45:18+05:30',
+                              conversion_action: 'customers/1234556775/conversionActions/948898416',
+                            },
+                            userIdentifiers: [
+                              {
+                                hashedEmail:
+                                  'cd54e8f2e90e2a092a153f7e27e7b47a8ad29adb7943a05d749f0f9836935a2f',
+                              },
+                            ],
+                            consent: {
+                              adPersonalization: 'UNSPECIFIED',
+                              adUserData: 'UNSPECIFIED',
+                            },
+                          },
+                        },
+                        {
+                          create: {
+                            transaction_attribute: {
+                              transaction_amount_micros: '123050000',
+                              order_id: 'gate-failure-order',
+                              currency_code: 'USD',
+                              transaction_date_time: '2019-10-14 16:45:18+05:30',
+                              conversion_action: 'customers/1234556775/conversionActions/948898416',
+                            },
+                            userIdentifiers: [
+                              {
+                                hashedEmail:
+                                  'cd54e8f2e90e2a092a153f7e27e7b47a8ad29adb7943a05d749f0f9836935a2f',
+                              },
+                            ],
+                            consent: {
+                              adPersonalization: 'UNSPECIFIED',
+                              adUserData: 'UNSPECIFIED',
+                            },
+                          },
+                        },
+                        {
+                          create: {
+                            transaction_attribute: {
+                              transaction_amount_micros: '123050000',
+                              order_id: 'multi-item-order',
+                              currency_code: 'USD',
+                              transaction_date_time: '2019-10-14 16:45:18+05:30',
+                              item_attribute: {
+                                item_id: 'P1001',
+                                merchant_id: 123456789,
+                                quantity: 2,
+                              },
+                              conversion_action: 'customers/1234556775/conversionActions/948898416',
+                            },
+                            userIdentifiers: [
+                              {
+                                hashedEmail:
+                                  'cd54e8f2e90e2a092a153f7e27e7b47a8ad29adb7943a05d749f0f9836935a2f',
+                              },
+                            ],
+                            consent: {
+                              adPersonalization: 'UNSPECIFIED',
+                              adUserData: 'UNSPECIFIED',
+                            },
+                          },
+                        },
+                        {
+                          create: {
+                            transaction_attribute: {
+                              transaction_amount_micros: '123050000',
+                              order_id: 'multi-item-order',
+                              currency_code: 'USD',
+                              transaction_date_time: '2019-10-14 16:45:18+05:30',
+                              item_attribute: {
+                                item_id: 'S2002',
+                                merchant_id: 123456789,
+                              },
+                              conversion_action: 'customers/1234556775/conversionActions/948898416',
+                            },
+                            userIdentifiers: [
+                              {
+                                hashedEmail:
+                                  'cd54e8f2e90e2a092a153f7e27e7b47a8ad29adb7943a05d749f0f9836935a2f',
+                              },
+                            ],
+                            consent: {
+                              adPersonalization: 'UNSPECIFIED',
+                              adUserData: 'UNSPECIFIED',
+                            },
+                          },
+                        },
+                      ],
+                      enable_partial_failure: false,
+                      enable_warnings: false,
+                      validate_only: false,
+                    },
+                    executeJobPayload: { validate_only: false },
+                  },
+                  JSON_ARRAY: {},
+                  XML: {},
+                  FORM: {},
+                },
+                files: {},
+              },
+              metadata: [
+                {
+                  secret: {
+                    access_token: secret1,
+                    refresh_token: 'efgh5678',
+                    developer_token: secret3,
+                  },
+                  jobId: 2,
+                  userId: 'u1',
+                  workspaceId: 'non-matching-workspace',
+                },
+                {
+                  secret: {
+                    access_token: secret1,
+                    refresh_token: 'efgh5678',
+                    developer_token: secret3,
+                  },
+                  jobId: 3,
+                  userId: 'u1',
+                  workspaceId: 'workspace-item-attribution',
+                },
+                {
+                  secret: {
+                    access_token: secret1,
+                    refresh_token: 'efgh5678',
+                    developer_token: secret3,
+                  },
+                  jobId: 4,
+                  userId: 'u1',
+                  workspaceId: 'workspace-item-attribution',
                 },
               ],
               destination: {
@@ -1648,5 +2303,8 @@ export const data = [
       },
     },
     mockFns: timestampMock,
+    envOverrides: {
+      GAOC_STORE_SALES_ITEM_ATTRIBUTION: 'workspace-item-attribution',
+    },
   },
 ];

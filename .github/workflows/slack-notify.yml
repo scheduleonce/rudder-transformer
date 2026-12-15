@@ -15,8 +15,7 @@ on:
       SLACK_INTEGRATION_DEV_CHANNEL_ID:
         required: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   notify:
@@ -26,15 +25,17 @@ jobs:
     if: ${{ inputs.should_notify }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: notify
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         continue-on-error: true
         env:
           PROJECT_NAME: 'Rudder Transformer'

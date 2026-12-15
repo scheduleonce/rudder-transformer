@@ -2,6 +2,7 @@ import path from 'path';
 import { ConfigurationError } from '@rudderstack/integrations-lib';
 import { DestHandlerMap } from './constants/destinationCanonicalNames';
 import { getIntegrations } from './routes/utils';
+import { secretPaths, SecretPaths } from './secretPaths';
 
 // ---------------------------------------------------------------------------
 // Destination capabilities
@@ -12,7 +13,7 @@ interface DestinationCapabilities {
   regulations?: true;
   batching?: true;
   cdkV2?: true;
-  transformerProxy?: true;
+  transformerProxy?: boolean;
 }
 
 const destinationCapabilities: Record<string, DestinationCapabilities> = {
@@ -22,6 +23,7 @@ const destinationCapabilities: Record<string, DestinationCapabilities> = {
   CANDU: { routerTransform: true },
   DELIGHTED: { routerTransform: true },
   DRIP: { routerTransform: true },
+  EVERFLOW: { routerTransform: true, batching: true },
   FB_CUSTOM_AUDIENCE: { routerTransform: true, transformerProxy: true },
   GA: { routerTransform: true, regulations: true },
   GAINSIGHT: { routerTransform: true },
@@ -30,7 +32,6 @@ const destinationCapabilities: Record<string, DestinationCapabilities> = {
   GOOGLE_ADWORDS_ENHANCED_CONVERSIONS: {
     routerTransform: true,
     batching: true,
-    transformerProxy: true,
   },
   GOOGLE_ADWORDS_REMARKETING_LISTS: { routerTransform: true, transformerProxy: true },
   GOOGLE_ADWORDS_OFFLINE_CONVERSIONS: { routerTransform: true, transformerProxy: true },
@@ -73,11 +74,11 @@ const destinationCapabilities: Record<string, DestinationCapabilities> = {
   CAMPAIGN_MANAGER: { routerTransform: true, transformerProxy: true },
   SENDGRID: { routerTransform: true, regulations: true },
   SENDINBLUE: { routerTransform: true },
-  ZENDESK: { routerTransform: true },
+  ZENDESK: { routerTransform: true, batching: true },
   MP: { routerTransform: true, regulations: true, transformerProxy: true },
   TIKTOK_ADS_OFFLINE_EVENTS: { routerTransform: true },
   CRITEO_AUDIENCE: { routerTransform: true, transformerProxy: true },
-  CUSTOMERIO: { routerTransform: true, batching: true, transformerProxy: true },
+  CUSTOMERIO: { routerTransform: true, batching: true },
   BRAZE: { routerTransform: true, regulations: true, transformerProxy: true },
   OPTIMIZELY_FULLSTACK: { routerTransform: true, cdkV2: true },
   TWITTER_ADS: { routerTransform: true },
@@ -103,22 +104,28 @@ const destinationCapabilities: Record<string, DestinationCapabilities> = {
   X_AUDIENCE: { routerTransform: true },
   BLOOMREACH_CATALOG: { routerTransform: true, cdkV2: true, transformerProxy: true },
   SMARTLY: { routerTransform: true, cdkV2: true },
-  HTTP: { routerTransform: true, cdkV2: true },
+  // v1 routes to CDK v2 via shouldUseCdkV2; only v2 reaches the batching framework. Proxy stays off.
+  HTTP: { routerTransform: true, cdkV2: true, batching: true, transformerProxy: false },
   AMAZON_AUDIENCE: { routerTransform: true, transformerProxy: true },
   INTERCOM_V2: { routerTransform: true, transformerProxy: true },
   LINKEDIN_AUDIENCE: { routerTransform: true },
-  TOPSORT: { routerTransform: true },
+  TOPSORT: { routerTransform: true, batching: true },
   CUSTOMERIO_AUDIENCE: { routerTransform: true },
-  ACCOIL_ANALYTICS: { routerTransform: true, cdkV2: true },
   POSTSCRIPT: { routerTransform: true },
   POSTHOG: { routerTransform: true, batching: true },
-  CUSTOM_AUDIENCE: { routerTransform: true, batching: true },
-  ITERABLE_AUDIENCE: { routerTransform: true, batching: true, transformerProxy: true },
-  BRAZE_AUDIENCE: { routerTransform: true, batching: true, transformerProxy: true },
+  CUSTOM_AUDIENCE: { routerTransform: true, batching: true, transformerProxy: false },
+  ITERABLE_AUDIENCE: { routerTransform: true, batching: true },
+  BRAZE_AUDIENCE: { routerTransform: true, batching: true },
+  GAINSIGHT_PX_AUDIENCE: { routerTransform: true, batching: true, transformerProxy: true },
   REDDIT_AUDIENCE: { routerTransform: true, batching: true },
+  PINTEREST_AUDIENCE: { routerTransform: true, batching: true },
+  HS_AUDIENCE: { routerTransform: true, batching: true },
+  MARKETO_AUDIENCE: { routerTransform: true, batching: true },
+  ROKT: { routerTransform: true, batching: true, transformerProxy: true },
+  PUSHWOOSH: { routerTransform: true, batching: true },
   SURVICATE: { routerTransform: true },
   // dev-only fixture — see src/v0/destinations/test_destination/config.ts
-  TEST_DESTINATION: { routerTransform: true, batching: true, transformerProxy: true },
+  TEST_DESTINATION: { routerTransform: true, batching: true },
   AF: { regulations: true },
   ENGAGE: { regulations: true },
   SPRIG: { regulations: true, cdkV2: true },
@@ -221,6 +228,17 @@ const getCapabilityEntries = (capability: keyof DestinationCapabilities) =>
 const getCapabilityMap = (capability: keyof DestinationCapabilities): Record<string, true> =>
   Object.fromEntries(getCapabilityEntries(capability).map(([destination]) => [destination, true]));
 
+const getTransformerProxyCapabilityMap = (): Record<string, true> =>
+  Object.fromEntries(
+    Object.entries(destinationCapabilities)
+      .filter(
+        ([, capabilities]) =>
+          capabilities.transformerProxy ||
+          (capabilities.batching && capabilities.transformerProxy !== false),
+      )
+      .map(([destination]) => [destination, true]),
+  );
+
 export const getGaDestinationIntegrations = (): Record<string, true> =>
   getCapabilityMap('batching');
 
@@ -242,16 +260,18 @@ interface FeaturesConfig {
   supportTransformerProxyV1: true;
   upgradedToSourceTransformV2: true;
   supportDestTransformCompactedPayloadV1: true;
+  secretPaths: SecretPaths;
 }
 
 const defaultFeaturesConfig: FeaturesConfig = {
   routerTransform: getCapabilityMap('routerTransform'),
-  transformerProxy: getCapabilityMap('transformerProxy'),
+  transformerProxy: getTransformerProxyCapabilityMap(),
   regulations: getCapabilityEntries('regulations').map(([destination]) => destination),
   supportSourceTransformV1: true,
   supportTransformerProxyV1: true,
   upgradedToSourceTransformV2: true,
   supportDestTransformCompactedPayloadV1: true,
+  secretPaths,
 };
 
 export default defaultFeaturesConfig;

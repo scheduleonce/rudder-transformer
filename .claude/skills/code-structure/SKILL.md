@@ -65,6 +65,13 @@ function stripInternalProps(value: unknown): unknown {
 }
 ```
 
+**A directive for a rule that never fires is noise.** Everything under `test/` (and the other
+`.eslintignore` paths) isn't linted at all, so disable comments there do nothing today — and
+code moved into `src/` suddenly is linted. To audit, lint the files with
+`npx eslint --no-ignore --no-inline-config <files>`: delete each directive whose rule doesn't
+fire, restructure the code for the ones that do (e.g. `no-continue` → `.filter()` before the
+loop), and keep only those whose violation is the intended behaviour, with a reason.
+
 ## Centralized Handler Map Over Duplicated Logic
 
 When multiple functions need per-type behavior, use a single handler map rather than parallel switch statements or if-else chains. Adding a new type should require a change in exactly one place.
@@ -309,6 +316,23 @@ const ACTIONS = { INSERT: 'insert', UPDATE: 'update', DELETE: 'delete' } as cons
 type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
 ```
 
+The same applies to **infrastructure**: test runners, mock helpers, CLI parsing, fixture
+loading. A re-implementation is never a faithful copy — it drifts from the original in exactly
+the cases nobody tests, and the drift fails silently. Before writing one, look for:
+
+- **Jest itself.** Tooling that must load jest fixtures runs as a jest entry under the existing
+  `jest.config.js` (a dedicated `--testMatch`, `--runInBand`), not under a hand-built shim of
+  `jest.fn`/`spyOn`/`expect`/`setupFiles`. A shim gets the details wrong (e.g. `mockReturnValueOnce`
+  becoming permanent). Name such an entry so it doesn't match `*.test.ts`, or every `npm test`
+  runs it.
+- **`registerAxiosMocks`** (`test/integrations/testUtils.ts`) for replaying `network.ts` mocks,
+  including variants — e.g. headers are matched with lodash `isMatch`, so passing
+  `headers: undefined` ignores them. Don't write a parallel verb/URL dispatcher.
+- **`getTestData`** (`test/integrations/testUtils.ts`) for loading a fixture file, instead of a
+  dynamic `require`.
+- **`commander`** (already a devDependency, see `test/integrations/component.test.ts`) for CLI
+  flags. Hand-rolled argv parsing silently ignores a mistyped flag; commander rejects it.
+
 ## Don't Re-Validate Inputs That Zod Has Already Validated
 
 If a function is reachable only through a Zod-guarded entry point (`getInputSchema()` in a `DestinationIntegration`, a controller's `safeParse()`, etc.), helpers downstream should treat the validated fields as guaranteed. Don't re-check enum membership, presence, or shape — let the type system carry that contract.
@@ -432,7 +456,7 @@ const process = (event) => {
 // Bad — routing the major through getDestHandler (conflates the architecture-version axis)
 ```
 
-Escalate the v2 branch to a sibling module (`transformV2.ts` — the existing repo convention) only on large divergence; prefer that over `./v1` / `./v2` subdirs (none exist today), though subdirs aren't strictly banned for a major large enough to warrant its own tree. Branch `routerTransform` / `deleteUsers` / the proxy `networkHandler` (which reads top-level `destinationVersion`) only when a major actually changes them. Full reference: CONTRIBUTING.md → "Dispatching on the integration major".
+Escalate the v2 branch to a sibling module (`transformV2.ts` — the existing repo convention) only on large divergence; prefer that over `./v1` / `./v2` subdirs (none exist today), though subdirs aren't strictly banned for a major large enough to warrant its own tree. Branch `routerTransform` / `deleteUsers` / the proxy `networkHandler` (which reads top-level `destinationVersion`) only when a major actually changes them. Full reference: `.claude/skills/destination-versioning/SKILL.md`.
 
 ## No Re-Export Shims, No Empty Placeholder Files
 

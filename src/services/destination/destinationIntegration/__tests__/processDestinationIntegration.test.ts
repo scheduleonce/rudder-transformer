@@ -17,7 +17,8 @@ import {
   ChunkBatchStrategy,
   CustomBatchStrategy,
 } from '../destinationIntegration';
-import type { BatchStrategy, TransformResult } from '../destinationIntegration';
+import type { AlreadyDelivered, BatchStrategy, TransformResult } from '../destinationIntegration';
+import stats from '../../../../util/stats';
 import type {
   ProcessorTransformationOutput,
   RouterTransformationRequestData,
@@ -51,11 +52,9 @@ const mockDestination: Destination = {
 };
 
 class SimpleIntegration extends DestinationIntegration<TestBody> {
-  // Declared as the sync-or-async union so subclasses below can override it with an async
-  // implementation; TypeScript will not let an async override narrow a sync base signature.
-  transformEvent(
+  protected buildRequest(
     input: RouterTransformationRequestData<TestMessage>,
-  ): TransformedEvent<TestBody> | Promise<TransformedEvent<TestBody>> {
+  ): TransformedEvent<TestBody> {
     const { message } = input;
     return {
       body: { value: message.data ?? '' },
@@ -64,6 +63,14 @@ class SimpleIntegration extends DestinationIntegration<TestBody> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     };
+  }
+
+  // Declared as the sync-or-async union so subclasses below can override it with an async
+  // implementation; TypeScript will not let an async override narrow a sync base signature.
+  transformEvent(
+    input: RouterTransformationRequestData<TestMessage>,
+  ): TransformedEvent<TestBody> | AlreadyDelivered | Promise<TransformedEvent<TestBody>> {
+    return this.buildRequest(input);
   }
 
   getBatchStrategy(): BatchStrategy<TestBody> {
@@ -75,6 +82,15 @@ class SimpleIntegration extends DestinationIntegration<TestBody> {
 
   getInputSchema() {
     return z.object({}).passthrough();
+  }
+}
+
+class AlreadyDeliveredIntegration extends SimpleIntegration {
+  transformEvent(
+    input: RouterTransformationRequestData<TestMessage>,
+  ): TransformedEvent<TestBody> | AlreadyDelivered {
+    if (input.message.data === 'delivered') return { alreadyDelivered: true };
+    return this.buildRequest(input);
   }
 }
 
@@ -132,7 +148,7 @@ class AsyncEnrichFailIntegration extends SimpleIntegration {
     if (input.metadata.jobId === 1) {
       throw new ConfigurationError('enrichment lookup failed');
     }
-    return super.transformEvent(input);
+    return this.buildRequest(input);
   }
 }
 
@@ -192,6 +208,62 @@ class TypedErrorIntegration extends DestinationIntegration<TestBody> {
 
   getBatchStrategy(): BatchStrategy<TestBody> {
     return new ChunkBatchStrategy({ wrapBody: (bodies) => ({ events: bodies }) });
+  }
+
+  getInputSchema() {
+    return z.object({}).passthrough();
+  }
+}
+
+// Fails any chunk whose bodies include 'bad', one chunk per job.
+const failBadChunks = () =>
+  new CustomBatchStrategy<TestBody>((payloads) =>
+    payloads.map((p) => ({
+      body: { value: p.body.value },
+      jobIds: new Set([p.jobId]),
+      ...(p.body.value === 'bad'
+        ? { error: { error: 'chunk failed', statusCode: 400, statTags: {} } }
+        : {}),
+    })),
+  );
+
+class ChunkFailIntegration extends DestinationIntegration<TestBody> {
+  transformEvent(input: RouterTransformationRequestData<TestMessage>): TransformedEvent<TestBody> {
+    return {
+      body: { value: input.message.data ?? '' },
+      endpoint: 'https://api.test.com/events',
+      endpointPath: '/events',
+      method: 'POST',
+    };
+  }
+
+  getBatchStrategy(): BatchStrategy<TestBody> {
+    return failBadChunks();
+  }
+
+  getInputSchema() {
+    return z.object({}).passthrough();
+  }
+}
+
+// Every job goes to /a and /b; only /b's strategy can fail a chunk.
+class MultiplexChunkFailIntegration extends DestinationIntegration<TestBody> {
+  transformEvent(
+    input: RouterTransformationRequestData<TestMessage>,
+  ): TransformedEvent<TestBody>[] {
+    const value = input.message.data ?? '';
+    return ['a', 'b'].map((path) => ({
+      body: { value },
+      endpoint: `https://api.test.com/${path}`,
+      endpointPath: `/${path}`,
+      method: 'POST',
+    }));
+  }
+
+  getBatchStrategy(endpoint: string): BatchStrategy<TestBody> {
+    return endpoint.endsWith('/b')
+      ? failBadChunks()
+      : new ChunkBatchStrategy({ wrapBody: (bodies) => ({ events: bodies }) });
   }
 
   getInputSchema() {
@@ -293,6 +365,87 @@ describe('processDestinationIntegration', () => {
       expect(req.body?.FORM).toEqual({});
       expect(req.files).toEqual({});
       expect(resp.destination).toBe(mockDestination);
+    });
+  });
+
+  describe('already delivered during transformation', () => {
+    const metricTags = { destType: 'TEST', workspaceId: 'ws-1', destinationId: 'dest-1' };
+    let counterSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      counterSpy = jest.spyOn(stats, 'counter').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      counterSpy.mockRestore();
+    });
+
+    it('returns a single request-free 299 with exactly one metadata entry', async () => {
+      const input = makeInput(1, 'delivered');
+      expect(await processDestinationIntegration([input], AlreadyDeliveredIntegration, {})).toEqual(
+        [
+          {
+            metadata: [input.metadata],
+            destination: mockDestination,
+            batched: false,
+            statusCode: 299,
+          },
+        ],
+      );
+      expect(counterSpy).toHaveBeenCalledWith(
+        'destination_integration_already_delivered_count',
+        1,
+        metricTags,
+      );
+      expect(counterSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('handles batchable and dontBatch markers beside normal requests without batching them', async () => {
+      const delivered = makeInput(1, 'delivered');
+      const singleDelivered = makeInput(2, 'delivered', { dontBatch: true });
+      const request = makeInput(3, 'send');
+      const results = await processDestinationIntegration(
+        [delivered, singleDelivered, request],
+        AlreadyDeliveredIntegration,
+        {},
+      );
+
+      expect(results).toEqual([
+        {
+          batchedRequest: {
+            version: '1',
+            type: 'REST',
+            method: 'POST',
+            endpoint: 'https://api.test.com/events',
+            endpointPath: '/events',
+            headers: { 'Content-Type': 'application/json' },
+            params: {},
+            body: { JSON: { events: [{ value: 'send' }] }, JSON_ARRAY: {}, XML: {}, FORM: {} },
+            files: {},
+          },
+          metadata: [request.metadata],
+          destination: mockDestination,
+          batched: true,
+          statusCode: 200,
+        },
+        {
+          metadata: [delivered.metadata],
+          destination: mockDestination,
+          batched: false,
+          statusCode: 299,
+        },
+        {
+          metadata: [singleDelivered.metadata],
+          destination: mockDestination,
+          batched: false,
+          statusCode: 299,
+        },
+      ]);
+      expect(counterSpy).toHaveBeenCalledWith(
+        'destination_integration_already_delivered_count',
+        2,
+        metricTags,
+      );
     });
   });
 
@@ -443,6 +596,42 @@ describe('processDestinationIntegration', () => {
         errorCategory: 'dataValidation',
         errorType: 'instrumentation',
       });
+    });
+  });
+
+  describe('per-chunk batch failures', () => {
+    it('fails only the jobs of a chunk the strategy could not build', async () => {
+      const inputs = [makeInput(1, 'ok'), makeInput(2, 'bad'), makeInput(3, 'ok')];
+      const results = await processDestinationIntegration(inputs, ChunkFailIntegration, {});
+
+      const errors = results.filter((r) => r.statusCode !== 200);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ statusCode: 400, error: 'chunk failed' });
+      expect(errors[0].metadata.map((m) => m.jobId)).toEqual([2]);
+      const delivered = results
+        .filter((r) => r.statusCode === 200)
+        .flatMap((r) => r.metadata.map((m) => m.jobId));
+      expect(delivered.sort()).toEqual([1, 3]);
+    });
+
+    it('removes a multiplexed job from every group when one group fails it', async () => {
+      const inputs = [makeInput(1, 'ok'), makeInput(2, 'bad'), makeInput(3, 'ok')];
+      const results = await processDestinationIntegration(
+        inputs,
+        MultiplexChunkFailIntegration,
+        {},
+      );
+
+      const errors = results.filter((r) => r.statusCode !== 200);
+      expect(errors.flatMap((r) => r.metadata.map((m) => m.jobId))).toEqual([2]);
+      const successes = results.filter((r) => r.statusCode === 200);
+      expect(successes.flatMap((r) => r.metadata.map((m) => m.jobId))).not.toContain(2);
+      // The /a request was rebuilt without job 2's body, not just stripped of its metadata.
+      const requests = successes.flatMap((r) =>
+        Array.isArray(r.batchedRequest) ? r.batchedRequest : [r.batchedRequest!],
+      );
+      const aBody = requests.find((req) => req.endpoint.endsWith('/a'))?.body?.JSON;
+      expect(aBody).toEqual({ events: [{ value: 'ok' }, { value: 'ok' }] });
     });
   });
 

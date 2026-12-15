@@ -1,11 +1,13 @@
+import { mapInBatches } from '@rudderstack/integrations-lib';
 import { Context } from 'koa';
+import { REFRESH_TOKEN } from '../adapters/networkhandler/authConstants';
 import { ServiceSelector } from '../helpers/serviceSelector';
 import { DestinationPostTransformationService } from '../services/destination/postTransformation';
 import { DestinationPreTransformationService } from '../services/destination/preTransformation';
 import { MiscService } from '../services/misc';
+import type { Metadata, RudderMessage } from '../types/rudderEvents';
 import {
   ProcessorTransformationRequest,
-  ProcessorTransformationResponse,
   RouterTransformationRequest,
   RouterTransformationResponse,
 } from '../types';
@@ -16,11 +18,12 @@ import { checkInvalidRtTfEvents } from '../v0/util';
 import tags from '../v0/util/tags';
 import { ControllerUtility } from './util';
 
+const MACHINE_OAUTH_AUTH_TYPE = 'machine_oauth';
+
 export class DestinationController {
   public static async destinationTransformAtProcessor(ctx: Context) {
-    let resplist: ProcessorTransformationResponse[];
     const requestMetadata = MiscService.getRequestMetadata(ctx);
-    let events = ctx.request.body as ProcessorTransformationRequest[];
+    const events = ctx.request.body as ProcessorTransformationRequest[];
     const metaTags = MiscService.getMetaTags(events[0].metadata);
     const { version, destination }: { version: string; destination: string } = ctx.params;
     stats.histogram('dest_transform_input_events', events.length, {
@@ -29,37 +32,41 @@ export class DestinationController {
       destVersion: getDestinationVersion(events[0]?.destination?.version),
       ...metaTags,
     });
-    const integrationService = ServiceSelector.getDestinationService(events);
-    try {
-      integrationService.init();
-      events = DestinationPreTransformationService.preProcess(
-        events,
-        ctx,
-      ) as ProcessorTransformationRequest[];
-      const timestampCorrectEvents = ControllerUtility.handleTimestampInEvents(events);
-      events = await DynamicConfigParser.process(timestampCorrectEvents);
-      resplist = await integrationService.doProcessorTransformation(
-        events,
-        destination,
-        version,
-        requestMetadata,
-      );
-    } catch (error: unknown) {
-      resplist = events.map((ev) => {
-        const metaTO = integrationService.getTags(
-          destination,
-          ev.metadata?.destinationId,
-          ev.metadata?.workspaceId,
-          tags.FEATURES.PROCESSOR,
-        );
-        metaTO.metadata = ev.metadata;
-        const errResp = DestinationPostTransformationService.handleProcessorTransformFailureEvents(
-          error as Error,
-          metaTO,
-        );
-        return errResp;
-      });
-    }
+    const groups = ServiceSelector.groupByDestinationService(events);
+    const resplist = (
+      await mapInBatches(groups, async ([integrationService, groupEvents]) => {
+        let preparedEvents = groupEvents;
+        try {
+          integrationService.init();
+          preparedEvents = DestinationPreTransformationService.preProcess(
+            preparedEvents,
+            ctx,
+          ) as ProcessorTransformationRequest[];
+          const timestampCorrectEvents = ControllerUtility.handleTimestampInEvents(preparedEvents);
+          preparedEvents = await DynamicConfigParser.process(timestampCorrectEvents);
+          return await integrationService.doProcessorTransformation(
+            preparedEvents,
+            destination,
+            version,
+            requestMetadata,
+          );
+        } catch (error: unknown) {
+          return preparedEvents.map((ev) => {
+            const metaTO = integrationService.getTags(
+              destination,
+              ev.metadata?.destinationId,
+              ev.metadata?.workspaceId,
+              tags.FEATURES.PROCESSOR,
+            );
+            metaTO.metadata = ev.metadata;
+            return DestinationPostTransformationService.handleProcessorTransformFailureEvents(
+              error as Error,
+              metaTO,
+            );
+          });
+        }
+      })
+    ).flat();
     ctx.body = resplist;
     ControllerUtility.postProcess(ctx);
     stats.histogram('dest_transform_output_events', resplist.length, {
@@ -73,9 +80,12 @@ export class DestinationController {
 
   public static async destinationTransformAtRouter(ctx: Context) {
     const requestMetadata = MiscService.getRequestMetadata(ctx);
-    const routerRequest = ctx.request.body as RouterTransformationRequest;
+    const routerRequest = ctx.request.body as RouterTransformationRequest<
+      RudderMessage,
+      Metadata & { secret?: { accessToken?: string } }
+    >;
     const destination = routerRequest.destType;
-    let events = routerRequest.input;
+    const events = routerRequest.input;
 
     const errorRespEvents = checkInvalidRtTfEvents(events);
     if (errorRespEvents.length > 0) {
@@ -98,37 +108,68 @@ export class DestinationController {
       ...metaTags,
     });
 
-    const integrationService = ServiceSelector.getDestinationService(events);
-    let resplist: RouterTransformationResponse[];
-
-    try {
-      const processedEvents = DestinationPreTransformationService.preProcess(events, ctx);
-      const timestampCorrectEvents = ControllerUtility.handleTimestampInEvents(processedEvents);
-      events = await DynamicConfigParser.process(timestampCorrectEvents);
-      resplist = await integrationService.doRouterTransformation(
-        events,
-        destination,
-        getIntegrationVersion(),
-        requestMetadata,
-      );
-    } catch (error: unknown) {
-      const metaTO = integrationService.getTags(
-        destination,
-        events[0]?.metadata?.destinationId,
-        events[0]?.metadata?.workspaceId,
-        tags.FEATURES.ROUTER,
-      );
-      metaTO.metadatas = events.map((ev) => ev.metadata);
-      const errResp = DestinationPostTransformationService.handleRouterTransformFailureEvents(
-        error as Error,
-        metaTO,
-      );
-      resplist = [errResp];
+    const refreshResponses: RouterTransformationResponse[] = [];
+    const dispatchEvents: typeof events = [];
+    for (const event of events) {
+      const account = event.destination?.deliveryAccount;
+      const accessToken = event.metadata?.secret?.accessToken;
+      if (
+        event.destination?.Config?.authenticationEnabled !== false &&
+        account?.accountDefinition?.authenticationType === MACHINE_OAUTH_AUTH_TYPE &&
+        (typeof accessToken !== 'string' || accessToken.length === 0)
+      ) {
+        refreshResponses.push({
+          metadata: [event.metadata],
+          destination: event.destination,
+          batched: false,
+          statusCode: 500,
+          error:
+            'OAuth token unavailable; if this persists, upgrade rudder-server for machine_oauth support',
+          authErrorCategory: REFRESH_TOKEN,
+        });
+      } else {
+        dispatchEvents.push(event);
+      }
     }
 
-    ctx.body = { output: resplist };
+    const groups = ServiceSelector.groupByDestinationService(dispatchEvents);
+    const resplist = (
+      await mapInBatches(groups, async ([integrationService, groupEvents]) => {
+        let preparedEvents = groupEvents;
+        try {
+          const processedEvents = DestinationPreTransformationService.preProcess(
+            preparedEvents,
+            ctx,
+          );
+          const timestampCorrectEvents = ControllerUtility.handleTimestampInEvents(processedEvents);
+          preparedEvents = await DynamicConfigParser.process(timestampCorrectEvents);
+          return await integrationService.doRouterTransformation(
+            preparedEvents,
+            destination,
+            getIntegrationVersion(),
+            requestMetadata,
+          );
+        } catch (error: unknown) {
+          const metaTO = integrationService.getTags(
+            destination,
+            preparedEvents[0]?.metadata?.destinationId,
+            preparedEvents[0]?.metadata?.workspaceId,
+            tags.FEATURES.ROUTER,
+          );
+          metaTO.metadatas = preparedEvents.map((ev) => ev.metadata);
+          return [
+            DestinationPostTransformationService.handleRouterTransformFailureEvents(
+              error as Error,
+              metaTO,
+            ),
+          ];
+        }
+      })
+    ).flat();
+
+    ctx.body = { output: [...refreshResponses, ...resplist] };
     ControllerUtility.postProcess(ctx);
-    stats.histogram('dest_transform_output_events', resplist.length, {
+    stats.histogram('dest_transform_output_events', refreshResponses.length + resplist.length, {
       destination,
       version: 'v0',
       destVersion: getDestinationVersion(events[0]?.destination?.version),
@@ -143,33 +184,34 @@ export class DestinationController {
     const destination = routerRequest.destType;
     const events = routerRequest.input;
 
-    const integrationService = ServiceSelector.getDestinationService(events);
-    try {
-      const processedEvents = DestinationPreTransformationService.preProcess(events, ctx);
-
-      const timestampCorrectEvents = ControllerUtility.handleTimestampInEvents(processedEvents);
-
-      const resplist = integrationService.doBatchTransformation(
-        timestampCorrectEvents,
-        destination,
-        getIntegrationVersion(),
-        requestMetadata,
-      );
-      ctx.body = resplist;
-    } catch (error: unknown) {
-      const metaTO = integrationService.getTags(
-        destination,
-        events[0]?.metadata?.destinationId,
-        events[0]?.metadata?.workspaceId,
-        tags.FEATURES.BATCH,
-      );
-      metaTO.metadatas = events.map((ev) => ev.metadata);
-      const errResp = DestinationPostTransformationService.handleBatchTransformFailureEvents(
-        error as Error,
-        metaTO,
-      );
-      ctx.body = [errResp];
-    }
+    ctx.body = ServiceSelector.groupByDestinationService(events).flatMap(
+      ([integrationService, groupEvents]) => {
+        try {
+          const processedEvents = DestinationPreTransformationService.preProcess(groupEvents, ctx);
+          const timestampCorrectEvents = ControllerUtility.handleTimestampInEvents(processedEvents);
+          return integrationService.doBatchTransformation(
+            timestampCorrectEvents,
+            destination,
+            getIntegrationVersion(),
+            requestMetadata,
+          );
+        } catch (error: unknown) {
+          const metaTO = integrationService.getTags(
+            destination,
+            groupEvents[0]?.metadata?.destinationId,
+            groupEvents[0]?.metadata?.workspaceId,
+            tags.FEATURES.BATCH,
+          );
+          metaTO.metadatas = groupEvents.map((ev) => ev.metadata);
+          return [
+            DestinationPostTransformationService.handleBatchTransformFailureEvents(
+              error as Error,
+              metaTO,
+            ),
+          ];
+        }
+      },
+    );
     ControllerUtility.postProcess(ctx);
     return ctx;
   }

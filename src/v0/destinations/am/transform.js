@@ -7,6 +7,7 @@ const get = require('get-value');
 const set = require('set-value');
 const { InstrumentationError, ConfigurationError } = require('@rudderstack/integrations-lib');
 const stats = require('../../../util/stats');
+const { getFormData } = require('../../../adapters/network');
 const {
   EventType,
   SpecedTraits,
@@ -54,6 +55,9 @@ const logger = require('../../../logger');
 const { JSON_MIME_TYPE } = require('../../util/constant');
 
 const EVENTS_KEY_PATH = 'body.JSON.events';
+
+const GZIP_JSON_ENDPOINT_PATHS = new Set(['2/httpapi', 'batch']);
+const GZIP_FORM_ENDPOINT_PATHS = new Set(['groupidentify', 'usermap']);
 
 const baseEndpoint = (destConfig) => {
   let retVal;
@@ -1117,6 +1121,22 @@ const processRouterDest = async (inputs, reqMetadata) => {
       successRespList.push(
         getSuccessRespEvents(input.message, [input.metadata], input.destination, false),
       );
+    }
+  }
+  // Serialize only after the router has read body.JSON to decide and assemble batches.
+  for (const response of successRespList) {
+    const requests = Array.isArray(response.batchedRequest)
+      ? response.batchedRequest
+      : [response.batchedRequest];
+    for (const request of requests) {
+      if (GZIP_FORM_ENDPOINT_PATHS.has(request.endpointPath)) {
+        request.body.GZIP = { payload: getFormData(request.body.FORM).toString() };
+        request.body.FORM = {};
+        request.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      } else if (GZIP_JSON_ENDPOINT_PATHS.has(request.endpointPath)) {
+        request.body.GZIP = { payload: JSON.stringify(request.body.JSON) };
+        request.body.JSON = {};
+      }
     }
   }
   return sortBatchesByMinJobId([...successRespList, ...errorRespList]);

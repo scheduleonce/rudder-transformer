@@ -192,6 +192,42 @@ describe('errorResponseHandler', () => {
       expectedStatus: 429,
     },
     {
+      name: 'NetworkError with hourly rate limit and no subcode',
+      destResponse: {
+        response: {
+          error: {
+            code: 613,
+            type: 'OAuthException',
+            message: '(#613) Hourly limit for this API call has been exceeded',
+          },
+        },
+        status: 429,
+      },
+      expectedErrorClass: NetworkError,
+      expectedMessage:
+        'Hourly limit for this API call has been exceeded.. Facebook responded with error code: 613',
+      expectedStatus: 429,
+    },
+    {
+      name: 'NetworkError with permission denied code and no error_user_msg',
+      destResponse: {
+        response: {
+          error: {
+            message:
+              'This audience is not eligible for marketing messages processing. Verify that the ad account and calling app are permitted to manage subscriber lists.',
+            type: 'OAuthException',
+            code: 10,
+            fbtrace_id: 'fbtrace_id',
+          },
+        },
+        status: 400,
+      },
+      expectedErrorClass: NetworkError,
+      expectedMessage:
+        'This audience is not eligible for marketing messages processing. Verify that the ad account and calling app are permitted to manage subscriber lists.. Facebook responded with error code: 10',
+      expectedStatus: 400,
+    },
+    {
       name: 'NetworkError with generic unhandled error',
       destResponse: {
         response: {
