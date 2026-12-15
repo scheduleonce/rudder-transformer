@@ -1,4 +1,7 @@
 import { HttpStatusCode } from 'axios';
+import { gunzipSync } from 'zlib';
+import type { ProxyV1Request } from '../../../src/types';
+import { DELIVERY_BODY_FORMATS } from '../../../src/adapters/network';
 import { randomInt } from 'crypto';
 import {
   parseDeliveryOutput,
@@ -8,10 +11,12 @@ import {
 import { buildRouterTransformBody } from './routerTransformRequest';
 import type {
   DeliveryFailure,
+  LiveHttpResponse,
   PipelineStep,
   RunContext,
   RunPipelineStepParams,
   SeededEvent,
+  VendorResponseObservation,
 } from './types';
 
 // Deliberately local rather than `isHttpStatusSuccess` from src/v0/util: that is a barrel which
@@ -28,10 +33,97 @@ const isSuccessStatus = (status: number): boolean =>
 const isDelivered = (status: number): boolean =>
   isSuccessStatus(status) || status === HttpStatusCode.MultiStatus;
 
+// rudder-server only delivers a router output whose statusCode is 200; any other 2xx is the job's
+// final status with no delivery — 298 (event filtered) and 299 (event already handled by the
+// transformer, e.g. Intercom's group call attaches the company during transformation). Proxying
+// those would send a write production never sends (router/worker.go).
+const isDeliverableOutput = (status: number): boolean => status === HttpStatusCode.Ok;
+
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+
+// The live HTTP client supplies the vendor reply observed at the proxy boundary, before the
+// destination response handler can discard it. Never print its body (which may contain secrets).
+const deliverAndObserve = async (
+  destination: string,
+  proxyRequest: ProxyV1Request,
+  expected: NonNullable<PipelineStep['expectedRequests']>[number],
+  http: RunPipelineStepParams['http'],
+): Promise<LiveHttpResponse> => {
+  let observed: VendorResponseObservation | undefined;
+  const deliveryResponse = await http.post(
+    `/v1/destinations/${destination}/proxy`,
+    proxyRequest,
+    (response) => {
+      observed = response;
+    },
+  );
+  if (!observed) {
+    throw new Error(`[live:${destination}:${expected.endpoint}] vendor response was not observed`);
+  }
+  if (expected.bodyFormat === 'GZIP') {
+    const prefix = `[live:${destination}:${expected.endpoint}]`;
+    const headers = observed.request.headers;
+    const contentEncoding =
+      typeof headers === 'object' && headers !== null
+        ? Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-encoding')?.[1]
+        : undefined;
+    if (contentEncoding !== 'gzip') {
+      throw new Error(`${prefix} vendor request missing Content-Encoding: gzip`);
+    }
+    const data = observed.request.data;
+    if (!Buffer.isBuffer(data) || data[0] !== 0x1f || data[1] !== 0x8b) {
+      throw new Error(`${prefix} vendor request missing gzip magic bytes`);
+    }
+    let uncompressed: string;
+    try {
+      uncompressed = gunzipSync(Uint8Array.from(data)).toString();
+    } catch {
+      throw new Error(`${prefix} vendor request gzip decompression failed`);
+    }
+    if (uncompressed !== proxyRequest.body?.GZIP?.payload) {
+      throw new Error(`${prefix} vendor request gzip payload differs from router output`);
+    }
+  }
+  let accepted = false;
+  try {
+    accepted = expected.accepts(observed.status, observed.body);
+  } catch {
+    // A predicate may throw while parsing an unexpected vendor body; never print that body.
+  }
+  if (!accepted) {
+    throw new Error(
+      `[live:${destination}:${expected.endpoint}] vendor response failed acceptance check ` +
+        `(HTTP ${observed.status})`,
+    );
+  }
+  return deliveryResponse;
+};
+
+const assertRequest = (
+  destination: string,
+  request: ProxyV1Request,
+  expected: NonNullable<PipelineStep['expectedRequests']>[number],
+): void => {
+  const endpoint = new URL(request.endpoint).pathname;
+  if (endpoint !== expected.endpoint) {
+    throw new Error(
+      `[live:${destination}] expected endpoint ${expected.endpoint}, got another path`,
+    );
+  }
+  if (
+    expected.bodyFormat === 'GZIP' &&
+    (typeof request.body?.GZIP?.payload !== 'string' ||
+      request.body.GZIP.payload.length === 0 ||
+      DELIVERY_BODY_FORMATS.some(
+        (format) => format !== 'GZIP' && Object.keys(request.body?.[format] ?? {}).length > 0,
+      ))
+  ) {
+    throw new Error(`[live:${destination}:${endpoint}] expected exclusive non-empty GZIP payload`);
+  }
+};
 
 // Seed the step's events and pair each with a jobId. Ids are numbered from one random base so they
 // are unique by construction across the call — a duplicate would make a per-item delivery verdict
@@ -55,6 +147,7 @@ const attemptDelivery = async ({
   ctx,
   config,
   connection,
+  deliveryAccount,
   http,
 }: RunPipelineStepParams): Promise<DeliveryFailure | undefined> => {
   const events = seedEvents(step, ctx);
@@ -76,6 +169,7 @@ const attemptDelivery = async ({
     secret: ctx.liveSecret.secret,
     metadataOverride: step.metadataOverride,
     connection,
+    deliveryAccount,
     destinationOverride: step.destinationOverride,
   });
 
@@ -83,6 +177,12 @@ const attemptDelivery = async ({
   expect(routerResponse.status).toEqual(HttpStatusCode.Ok);
 
   const routerOutputs = parseRouterOutputs(routerResponse.body);
+  const transformStatusCode = step.expectedFailure?.transformStatusCode;
+  if (transformStatusCode !== undefined) {
+    // Statuses only: a router output carries live credentials (see the count assertion below).
+    expect(routerOutputs.map((o) => o.statusCode)).toEqual(events.map(() => transformStatusCode));
+    return undefined;
+  }
   // /routerTransform reports a per-event transform failure as a non-2xx entry in `output[]`, not as
   // an HTTP error. Fail on those here, before any count assertion: a step that seeded several
   // events would otherwise satisfy `expectedOutputs` from the survivors alone and report a partly
@@ -119,14 +219,24 @@ const attemptDelivery = async ({
   }
 
   // Build every proxy request up front so count assertions run before delivery — a batching /
-  // dontBatch regression that still delivers 2xx is otherwise waved through silently.
-  const proxyRequestsPerOutput = routerOutputs.map((o) => routerOutputToProxyRequests(o));
+  // dontBatch regression that still delivers 2xx is otherwise waved through silently. Only outputs
+  // rudder-server would deliver (statusCode 200) are proxied.
+  const proxyRequestsPerOutput = routerOutputs
+    .filter((o) => isDeliverableOutput(o.statusCode))
+    .map((o) => routerOutputToProxyRequests(o));
   proxyRequestsPerOutput.forEach((proxyRequests) =>
     expect(proxyRequests.length).toBeGreaterThan(0),
   );
+  const allProxyRequests = proxyRequestsPerOutput.flat();
   if (expectedProxyRequests !== undefined) {
-    const total = proxyRequestsPerOutput.reduce((n, proxyRequests) => n + proxyRequests.length, 0);
-    expect(total).toEqual(expectedProxyRequests);
+    expect(allProxyRequests.length).toEqual(expectedProxyRequests);
+  }
+  const { expectedRequests } = step;
+  if (expectedRequests) {
+    expect(allProxyRequests.length).toEqual(expectedRequests.length);
+    allProxyRequests.forEach((request, index) =>
+      assertRequest(destination, request, expectedRequests[index]),
+    );
   }
 
   // Every seeded job must come back carrying a delivery verdict. Checking only that the verdicts
@@ -134,6 +244,10 @@ const attemptDelivery = async ({
   // a batched delivery can have, where a destination maps a batch response back to the wrong number
   // of jobs and the rest are silently left without an outcome.
   const verdictByJobId = new Map<number, number>();
+  // A non-200 2xx output (298 filtered / 299 handled by the transformer) is its jobs' final status.
+  routerOutputs
+    .filter((o) => !isDeliverableOutput(o.statusCode))
+    .forEach((o) => o.metadata.forEach((m) => verdictByJobId.set(Number(m.jobId), o.statusCode)));
   // Distinct error categories seen across the step's proxy calls, so the assertion below can show
   // both "none reported" and "reported the wrong one" as a readable diff.
   const errorCategories: string[] = [];
@@ -161,44 +275,42 @@ const attemptDelivery = async ({
     }),
   );
 
-  for (const proxyRequests of proxyRequestsPerOutput) {
-    for (const proxyRequest of proxyRequests) {
-      // eslint-disable-next-line no-await-in-loop -- deliver sequentially; order matches transform output
-      const deliveryResponse = await http.post(
-        `/v1/destinations/${destination}/proxy`,
-        proxyRequest,
-      );
+  for (const [index, proxyRequest] of allProxyRequests.entries()) {
+    const expected = expectedRequests?.[index];
+    // eslint-disable-next-line no-await-in-loop -- deliver sequentially; order matches transform output
+    const deliveryResponse = expected
+      ? await deliverAndObserve(destination, proxyRequest, expected, http)
+      : await http.post(`/v1/destinations/${destination}/proxy`, proxyRequest);
 
-      const deliveryOutput = parseDeliveryOutput(deliveryResponse.body);
-      expect(deliveryOutput).toBeDefined();
+    const deliveryOutput = parseDeliveryOutput(deliveryResponse.body);
+    expect(deliveryOutput).toBeDefined();
 
-      const jobStates = deliveryOutput.response ?? [];
-      jobStates.forEach((js) => verdictByJobId.set(js.metadata.jobId, js.statusCode));
-      const category = deliveryOutput.authErrorCategory;
-      if (category && !errorCategories.includes(category)) {
-        errorCategories.push(category);
-      }
+    const jobStates = deliveryOutput.response ?? [];
+    jobStates.forEach((js) => verdictByJobId.set(js.metadata.jobId, js.statusCode));
+    const category = deliveryOutput.authErrorCategory;
+    if (category && !errorCategories.includes(category)) {
+      errorCategories.push(category);
+    }
 
-      // A job the step declared as an expected failure is not a delivery failure — it is the
-      // outcome under test. Everything else still has to be delivered, and when nothing is expected
-      // to fail the batch's own status must be 2xx as well (a partial failure carries the
-      // destination's status, which may legitimately not be).
-      const unexpectedFailures = jobStates.filter(
-        (js) => !isDelivered(js.statusCode) && !expectedFailureJobIds.has(js.metadata.jobId),
-      );
-      const batchFailed = expectedFailureJobIds.size === 0 && !isDelivered(deliveryOutput.status);
-      if (unexpectedFailures.length > 0 || batchFailed) {
-        const redactedJobStates = jobStates.map((js) => ({
-          ...js,
-          metadata: { ...js.metadata, secret: '[redacted]' },
-        }));
-        return {
-          proxyStatus: deliveryResponse.status,
-          verdictStatus: deliveryOutput.status,
-          message: deliveryOutput.message,
-          jobStates: redactedJobStates,
-        };
-      }
+    // A job the step declared as an expected failure is not a delivery failure — it is the
+    // outcome under test. Everything else still has to be delivered, and when nothing is expected
+    // to fail the batch's own status must be 2xx as well (a partial failure carries the
+    // destination's status, which may legitimately not be).
+    const unexpectedFailures = jobStates.filter(
+      (js) => !isDelivered(js.statusCode) && !expectedFailureJobIds.has(js.metadata.jobId),
+    );
+    const batchFailed = expectedFailureJobIds.size === 0 && !isDelivered(deliveryOutput.status);
+    if (unexpectedFailures.length > 0 || batchFailed) {
+      const redactedJobStates = jobStates.map((js) => ({
+        ...js,
+        metadata: { ...js.metadata, secret: '[redacted]' },
+      }));
+      return {
+        proxyStatus: deliveryResponse.status,
+        verdictStatus: deliveryOutput.status,
+        message: deliveryOutput.message,
+        jobStates: redactedJobStates,
+      };
     }
   }
 

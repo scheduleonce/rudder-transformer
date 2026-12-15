@@ -40,6 +40,16 @@ export const auDestination = {
   },
 };
 
+// Account saved with the Standard sync endpoint; the base fixture has no trackEndpoint, i.e. bulk.
+export const standardDestination = {
+  ...destination,
+  ID: 'braze-audience-dest-standard',
+  Config: {
+    ...destination.Config,
+    trackEndpoint: 'standard',
+  },
+};
+
 export const connection = {
   sourceId: 'src-1',
   destinationId: destination.ID,
@@ -53,9 +63,30 @@ export const connection = {
   },
 };
 
+// Second rETL sync (own source + source job) into the same destination, writing a different attribute.
+export const secondConnection = {
+  ...connection,
+  sourceId: 'src-2',
+  config: {
+    destination: {
+      ...connection.config.destination,
+      customAttributeName: 'rs_churn_risk',
+    },
+  },
+};
+
+// generateRecordPayload hardcodes context.sources.job_id. Concurrent rETL syncs are told apart only
+// by their source job, so each sync's rows carry their own job ID on the message.
+const sourceJobContext = (jobId: string) => ({
+  sources: { job_id: jobId, version: 'local', job_run_id: 'jobRunId', task_run_id: 'taskRunId' },
+});
+export const firstSourceJobContext = sourceJobContext('source-job-1');
+export const secondSourceJobContext = sourceJobContext('source-job-2');
+
 export const bulkEndpoint = 'https://rest.iad-03.braze.com/users/track/bulk';
 export const euBulkEndpoint = 'https://rest.fra-01.braze.eu/users/track/bulk';
 export const auBulkEndpoint = 'https://rest.au-01.braze.com/users/track/bulk';
+export const standardEndpoint = 'https://rest.iad-03.braze.com/users/track';
 
 export const headers = {
   'Content-Type': 'application/json',

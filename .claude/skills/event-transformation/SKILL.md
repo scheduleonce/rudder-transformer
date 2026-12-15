@@ -1,6 +1,6 @@
 ---
 name: event-transformation
-description: Business logic for turning one RudderStack event into one destination payload — the standard mapping JSON shape and constructPayload, resolving source values, ISO-4217 minor units, preserving customer data, and assembling the payload, plus category conventions for ads destinations (identity match fields, deduplication keys). Applied automatically — not user-invocable.
+description: Business logic for turning one RudderStack event into one destination payload — the standard mapping JSON shape and constructPayload, resolving source values, ISO-4217 minor units, mapping the Ecommerce spec (event routing, products[], order value), preserving customer data, which event validations a transform may add (only what the partner rejects), and assembling the payload, plus category conventions for ads destinations (identity match fields, deduplication keys). Applied automatically — not user-invocable.
 ---
 
 # Event Transformation
@@ -146,6 +146,67 @@ Every path in a mapping file is a claim that the partner reads that field from t
 "look related" ships wrong values to the partner with nothing failing. Map only what the spec
 or the partner's docs name, and let the field be absent otherwise.
 
+## A Value The SDKs Populate Has One Canonical `context.*` Path
+
+The mirror image of the rule above: don't invent a RudderStack-side path for a value the SDKs
+already place. Every such value has exactly one canonical `context.*` path — the partner's
+spelling for the field changes constantly, the path we read it from does not.
+
+| The partner is asking for                               | Read it from                        |
+| ------------------------------------------------------- | ----------------------------------- |
+| A mobile advertising id — IDFA, GAID, AAID, MADID, RDID | `context.device.advertisingId`      |
+| The app / bundle / package identifier                   | `context.app.namespace`             |
+| User agent · IP                                         | `context.userAgent` · `context.ip`  |
+
+The shape repeats across every SDK-populated field: 19 destinations read
+`context.device.advertisingId`; `context.userAgent` appears in 40 destination files against 2
+carrying a `properties.*` alias, `context.ip` in 61 against none. A `properties.*` alias invents
+a second source contract for a value the SDKs already send, so the only way a customer satisfies
+it is by sending the same value twice.
+
+Neither identifier in the first two rows has a `GenericFieldMapping.json` entry — its keys are
+all trait / address / page / identity fields — so list the path explicitly;
+`sourceFromGenericMap` will not help you here.
+
+**This applies to event-stream destinations only.** Audience and RETL destinations receive
+identifiers as record fields, not context: `src/v0/destinations/fb_custom_audience/util.ts:127`
+takes MADID off the per-row user schema, and
+`src/v0/destinations/google_adwords_remarketing_lists/dataManager/util.ts:115` takes the mobile
+device id off the RETL column `fields.mobileId`.
+
+**The device type picks the *destination* field, not the source path.** IDFA and GAID are the
+same path; which partner field it lands in is decided by the OS — and the gate lives in a
+different layer in each destination, which is why it is easy to miss:
+
+- A workflow condition — `src/cdk/v2/destinations/reddit/procWorkflow.yaml:44-45`,
+  `$.isAppleFamily(os)` for `idfa` and `os === "android"` for `aaid`.
+- A branch in the transform — `src/v0/destinations/impact/util.js` picks `AppleIfa` vs
+  `GoogAId`; `src/v0/destinations/adj/transform.js:36-41` maps both `idfa` and `gps_adid` from
+  the one path and then *deletes* whichever the platform can't carry.
+- Separate per-platform mapping files — `src/v0/destinations/singular/data/`, where
+  `SINGULARIosEventConfig.json` has `idfa` and `SINGULARAndroidEventConfig.json` has `aifa`.
+
+**Gate on the shared helpers, never a local platform list.** Whatever layer the gate lives in,
+the test itself is `isAppleFamily` / `isAndroidFamily` from `src/v0/util/index.js:1724` and
+`:1732` (`$.isAppleFamily` inside a workflow YAML) — already the platform check in ~20
+destinations, including kochava, impact, singular, customerio and tiktok_ads. Apple family is
+`ios`, `ipados`, `watchos`, `tvos`; Android family is `android`. Both lowercase internally and
+return `false` for a non-string, so pass the raw value without `.toLowerCase()` or a presence
+guard — but they do not trim, so trim first if the field can carry whitespace. A hand-rolled
+`new Set(['ios', 'iphone', 'ipad', 'apple'])` drifts from that definition — here it drops
+`watchos` / `tvos` and admits device-model names — so the same event routes its advertising id
+to a different partner field than every other destination would.
+
+**Precedent that is not the pattern.** Several destinations put another path first and fall
+back to the canonical one: `context.idfa` / `context.aaid` in `branch` and `revenue_cat`,
+`properties.adId` in `snapchat_conversion`, `properties.anon_id` in `facebook_conversions`,
+`properties.appId` in `tiktok_ads`, and a `traits.*` chain in `openai_ads`. `rakuten` goes
+further and reads the advertising id from `properties.*` only, with no context path at all
+(`src/cdk/v2/destinations/rakuten/data/propertiesMapping.json:89`). Each has a reason local to
+that destination — an inherited customer contract, or a partner whose own field genuinely has
+no context equivalent. None of them is the starting shape: map the canonical path alone, and
+add an alias only when the partner's docs or an agreed contract demand it.
+
 ## Presence Checks: Know What The Shared Helpers Actually Do
 
 Two helpers in `src/v0/util/index.js` are routinely misapplied. Both are one-liners over
@@ -194,6 +255,8 @@ Its sibling `removeUndefinedAndNullAndEmptyValues` does **not** preserve them �
 One caveat when a required field can be absent: `removeUndefinedAndNullValues` will strip it,
 and the request goes out silently missing a field the API requires. Validate required fields
 before this call (or map them with `required: true`), rather than letting them disappear.
+"Required" means the partner rejects the request without it — shown, not just documented; see
+[Reject Only What The Partner Rejects](#reject-only-what-the-partner-rejects).
 
 ## Monetary Values — Never Assume Two Decimal Places
 
@@ -204,7 +267,9 @@ hardcoded 100:
 - `src/cdk/v2/destinations/rakuten/utils.js:29`
 - `src/cdk/v2/destinations/optimizely_fullstack/procWorkflow.yaml:196`
 
-Those three are unconditional. `src/v0/destinations/dub/utils.ts:60` also multiplies by 100,
+Those three are unconditional, and two of them also round wrongly: optimizely's
+`Math.floor(revenue * 100)` turns `19.99` into `1998`, and reddit's `:88` doesn't round at all
+(`4.35 * 100` is `434.99999999999994`). `src/v0/destinations/dub/utils.ts:60` also multiplies by 100,
 but only behind the customer-set `convertAmountToCents` flag, and dub's own field doc already
 carries the caveat (`src/v0/destinations/dub/types.ts:90-92`) — so it is opt-in and documented
 rather than silently wrong. Don't treat it as the pattern to copy either.
@@ -299,6 +364,32 @@ and lowercases one enum before comparing it, every other enum comparison in that
 the same — an `action_source` matched case-sensitively rejects a perfectly ordinary `'Web'` and
 drops the event, purely because it was the one string nobody normalized.
 
+## Reject Only What The Partner Rejects
+
+The same rule applies to validation. Every `InstrumentationError` a transform throws drops an
+event the customer sent, so each one has to point at something the partner actually
+**enforces**: a rejection you observed live, or a mock captured from one. Documentation is not
+enough on its own, however specific it is: a field described as "required", a documented size
+limit, a documented error for a missing field, and a stricter type than the API parses all
+still need the request sent. If you can't send it yet, forward the event and record the check
+as unverified, with the request that would settle it. Partners routinely accept what their docs
+describe as invalid, and a check written from the docs alone turns events that would have been
+delivered into aborts that nobody traces back to the transformer.
+
+- **Before you add a "requires X" check, send the payload without X.** If the partner accepts
+  it, delete the check.
+- **Coerce a convertible type instead of rejecting it.** A numeric id where the API wants a
+  string should be `String(value)`, not a Zod `z.string()` failure.
+- **Size and count limits belong to the batch strategy.** Don't add a per-event byte check
+  unless the partner has been shown to reject oversize items and the batch strategy can't keep
+  them out. A documented per-item cap that the strategy can't express is still unverified until
+  an oversize item has been sent.
+
+This is not the case against validating in `transformEvent` at all. A rule the partner does
+enforce, especially on an all-or-nothing batch endpoint, still belongs there (see
+`.claude/skills/batching-framework/SKILL.md#partners-that-reject-the-whole-batch`). The test is
+whether you can produce the partner's rejection for it.
+
 ## Passthrough Extras Must Not Overwrite Payload-Owned Fields
 
 When a destination forwards unmapped properties as custom data, the merge order decides who
@@ -353,6 +444,116 @@ Restructuring the JSON to separate message-relative paths from item-level keys d
 this on its own — `context.externalId.0.id` is message-domain and still contributes an `id`
 leaf. The prefix filter is what fixes it. Cover it with a component-test fixture: a custom
 event carrying `properties.id` / `properties.name` must pass them through.
+
+## Mapping The Ecommerce Spec
+
+Destinations that send the RudderStack Ecommerce spec (`Product Viewed`, `Product Added`,
+`Checkout Started`, `Order Completed`, … with `properties.products[]`) to a partner's cart or
+purchase events all do it **one way**, described below. Existing destinations diverge from it on
+almost every point. Don't copy them. Bring a destination onto this shape when you touch its
+ecommerce path.
+
+### 1. Route event names through one table
+
+The spec-event → partner-event table lives in `config`, as a `Map` keyed by the lowercased spec
+name. Match it on `event.trim().toLowerCase()`. The customer's event mapping is checked first and
+normalised the same way. Anything left over is sent as the partner's custom event:
+
+```ts
+// config.ts
+export const ECOMMERCE_EVENTS = new Map([
+  ['product viewed', 'view_item'],
+  ['product added', 'add_to_cart'],
+  ['order completed', 'purchase'],
+]);
+
+// utils.ts
+const resolveEventNames = (event: string, config: DestinationConfig): string[] => {
+  const key = event.trim().toLowerCase();
+  const customerMap = getHashFromArrayWithDuplicate(config.eventsMapping); // trims + lowercases
+  if (Object.hasOwn(customerMap, key)) return [...customerMap[key]];
+  return [ECOMMERCE_EVENTS.get(key) ?? event]; // unmapped → partner's custom event
+};
+```
+
+Use a `Map` and `Object.hasOwn`, never a bare `obj[event]` lookup: a plain object resolves
+`"constructor"` to `Object`. Every other check on the event name uses the same `key`.
+
+### 2. Build items with one rule and one item mapping
+
+```ts
+// config.ts: the spec events that carry one product at the top level of `properties`
+export const SINGLE_PRODUCT_EVENTS = new Set([
+  'product clicked', 'product viewed', 'product added', 'product removed',
+  'product shared', 'product reviewed',
+  'product added to wishlist', 'product removed from wishlist', 'wishlist product added to cart',
+]);
+
+// utils.ts: `key` is the normalised event name from step 1
+const getItems = (properties: Record<string, unknown>, key: string) => {
+  if (Array.isArray(properties.products)) {
+    return properties.products
+      .filter(isPlainObject)
+      .map((product) => constructPayload(product, MAPPING.productMapping));
+  }
+  return SINGLE_PRODUCT_EVENTS.has(key) ? [constructPayload(properties, MAPPING.productMapping)] : [];
+};
+```
+
+- If `products` is an array, its object entries are the items.
+- Otherwise `properties` is the single item **only** for the single-product events above, which
+  put the product at the top level. Every other event without `products[]` sends no items.
+  Promotion, checkout-step, payment, search and coupon events have no product fields: falling
+  back to `properties` there turns a promotion `name` into a fake `item_name`, or sends
+  `items: [{}]` that the partner rejects (or that throws on a `required` product id).
+- The item mapping is one file, `data/<DEST>ProductConfig.json`, used for every event. The
+  product id is always `["product_id", "sku"]`, and any derived id list (e.g. `content_ids`)
+  is built from the mapped items, never from a second chain.
+- Unmapped product keys stay on their item, never merged into event-level data.
+
+### 3. Map order fields in the event mapping JSON
+
+| Destination field | `sourceKeys` |
+| ----------------- | ------------ |
+| Value (gross, default) | `properties.total` → `properties.value` → `properties.revenue` → `price × quantity` |
+| Order id | `properties.order_id` |
+| Currency | `properties.currency`, passed through with **no default** |
+
+```json
+{
+  "destKey": "value",
+  "sourceKeys": [
+    "properties.total",
+    "properties.value",
+    "properties.revenue",
+    {
+      "operation": "multiplication",
+      "args": [
+        { "sourceKeys": "properties.price" },
+        { "sourceKeys": "properties.quantity", "defaultVal": 1 }
+      ]
+    }
+  ],
+  "metadata": { "type": "toNumber" }
+}
+```
+
+- The chain above is the default for a **gross order value** field. `getValueFromMessage` takes the
+  first key that has a value and orders often carry several, so the order decides what gets sent.
+  The spec defines them differently: `total` / `value` include discounts and coupons, `revenue`
+  excludes shipping and tax, `subtotal` is after discounts but before shipping and tax. The SDKs
+  don't calculate any of them. Choose the order, and whether `subtotal` belongs in it, from the
+  partner's own definition of the field. If the partner's value excludes shipping and tax, lead
+  with `revenue`. When moving an existing destination onto this shape, keep its current order
+  unless it is wrong for the partner's field: reordering silently changes the value customers
+  report.
+- The value lives in the mapping JSON, not in an `a || b || c` chain in code, so `0` survives
+  (see [`constructPayload` Sets Only What It Finds](#constructpayload-sets-only-what-it-finds)).
+- The operation default is spelled `defaultVal`. `handleSourceKeysOperation` ignores `default`
+  (`src/v0/util/index.js:597`), so the product resolves to nothing whenever `quantity` is absent.
+- Numbers go through `metadata: { type: "toNumber" }`, never `parseInt` (which truncates cents).
+- Conversion to minor units follows [Monetary Values](#monetary-values--never-assume-two-decimal-places).
+  A missing currency is not defaulted to `USD`.
 
 ## Category Conventions
 

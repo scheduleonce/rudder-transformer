@@ -20,13 +20,13 @@ const { v5 } = require('uuid');
 const stableStringify = require('fast-json-stable-stringify');
 const {
   InstrumentationError,
+  ConfigurationError,
   BaseError,
   PlatformError,
   TransformationError,
   OAuthSecretError,
 } = require('@rudderstack/integrations-lib');
 
-const { JsonTemplateEngine, PathType } = require('@rudderstack/json-template-engine');
 const isString = require('lodash/isString');
 const { parsePhoneNumberFromString } = require('libphonenumber-js');
 // Distinct from `set` above (integrations-lib's setValue, which never splits paths and
@@ -38,12 +38,16 @@ const logger = require('../../logger');
 const stats = require('../../util/stats');
 const { DestCanonicalNames } = require('../../constants/destinationCanonicalNames');
 const { client: errNotificationClient } = require('../../util/errorNotifier');
-const { HTTP_STATUS_CODES, VDM_V2_SCHEMA_VERSION, ERROR_MESSAGES } = require('./constant');
+const {
+  HTTP_STATUS_CODES,
+  VDM_V2_SCHEMA_VERSION,
+  ERROR_MESSAGES,
+  FEATURE_FILTER_CODE,
+} = require('./constant');
 const {
   REFRESH_TOKEN,
   AUTH_STATUS_INACTIVE,
 } = require('../../adapters/networkhandler/authConstants');
-const { FEATURE_FILTER_CODE, FEATURE_GZIP_SUPPORT } = require('./constant');
 const { CommonUtils } = require('../../util/common');
 
 // ========================================================================
@@ -153,7 +157,6 @@ function isEmpty(input) {
  */
 function isEmptyObject(obj) {
   if (!obj) {
-    logger.warn('input is undefined or null');
     return true;
   }
   return Object.keys(obj).length === 0;
@@ -646,9 +649,6 @@ const handleSourceKeysOperation = ({ message, operationObject }) => {
 
 const getValueFromMessage = (message, sourceKeys) => {
   if (Array.isArray(sourceKeys) && sourceKeys.length > 0) {
-    if (sourceKeys.length === 1) {
-      logger.warn('List with single element is not ideal. Use it as string instead');
-    }
     // got the possible sourceKeys
     for (const sourceKey of sourceKeys) {
       let val = null;
@@ -900,6 +900,18 @@ function handleTemplate(template, value) {
   const hTemplate = Handlebars.compile(template.trim());
   const formattedVal = hTemplate({ value }).trim();
   return formattedVal;
+}
+
+// Only use for customer-configured templates; internally generated templates must retain 5xx errors.
+function compileAndRenderUserTemplate(template, templateInput, templateLabel) {
+  try {
+    return Handlebars.compile(template)(templateInput);
+  } catch (error) {
+    // Handlebars parse errors include a source excerpt after the first line.
+    throw new ConfigurationError(
+      `Failed to render the ${templateLabel} template: ${error.message.split('\n')[0]}`,
+    );
+  }
 }
 
 function handleMultikeyMap(multikeyMap, strictMultiMap, formattedVal, destKey) {
@@ -2286,14 +2298,6 @@ const validateEventName = (event) => {
   }
 };
 
-const IsGzipSupported = (reqMetadata = {}) => {
-  if (reqMetadata && typeof reqMetadata === 'object' && !Array.isArray(reqMetadata)) {
-    const { features } = reqMetadata;
-    return !!features?.[FEATURE_GZIP_SUPPORT];
-  }
-  return false;
-};
-
 /**
  * Returns an array containing the values of the specified key from each object in the input array.
  * If the input array is falsy (null, undefined, empty array), an empty array is returned.
@@ -2447,24 +2451,9 @@ const validateEventAndLowerCaseConversion = (event, isMandatory, convertToLowerC
 };
 
 /**
- * This function applies custom mappings to the event.
- * @param {*} event The event to be transformed.
- * @param {*} mappings The custom mappings to be applied.
- * @returns {object} The transformed event.
- */
-const applyCustomMappings = async (event, mappings, workspaceId) => {
-  if (process.env.CUSTOM_MAPPINGS_SANDBOX_ENABLED === 'false') {
-    // Revert path: in-process eval (legacy behavior). Awaited so the signature is stable.
-    return JsonTemplateEngine.createAsSync(mappings, { defaultPathType: PathType.JSON }).evaluate(
-      event,
-    );
-  }
-  return sandboxedApplyCustomMappings(event, mappings, workspaceId);
-};
-
-/**
- * This groups the events by destination ID, source ID, and optionally by destination config.
- * Note: sourceID is only used for rETL events.
+ * This groups the events by destination ID, source job ID, and optionally by destination config.
+ * The source job ID is read from `message.context.sources.job_id`, which rudder-sources stamps on
+ * every event it sends (one ID per rETL connection). Events without it share one group.
  *
  * The function checks the hasDynamicConfig flag on the destination to determine if events
  * should be grouped by destination config as well. This is important for destinations that
@@ -2493,9 +2482,13 @@ const groupRouterTransformEvents = async (events) =>
         destConfigGroupKey = stableStringify(ev.destination.Config);
       }
 
+      // Each rETL sync is its own source job, and its events carry that connection's config.
+      // Keeping jobs apart stops one sync's rows being sent on a sibling sync's connection.
+      // Router inputs are { message, metadata, destination, connection }; the job ID is only
+      // on the message. Events without one (SDK event stream) still share one group.
       return [
         ev.destination?.ID || 'default',
-        ev.context?.sources?.job_id || 'default',
+        ev.message?.context?.sources?.job_id || 'default',
         destConfigGroupKey,
       ];
     }),
@@ -2564,11 +2557,12 @@ module.exports = {
   ErrorMessage,
   addExternalIdToTraits,
   adduserIdFromExternalId,
-  applyCustomMappings,
+  applyCustomMappings: sandboxedApplyCustomMappings,
   base64Convertor,
   batchMultiplexedEvents,
   checkEmptyStringInarray,
   checkSubsetOfArray,
+  compileAndRenderUserTemplate,
   constructPayload,
   defaultBatchRequestConfig,
   defaultDeleteRequestConfig,
@@ -2676,7 +2670,6 @@ module.exports = {
   getAuthErrCategoryFromStCode,
   isValidInteger,
   isNewStatusCodesAccepted,
-  IsGzipSupported,
   parseConfigArray,
   findExistingBatch,
   removeDuplicateMetadata,

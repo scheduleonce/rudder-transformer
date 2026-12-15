@@ -1,19 +1,27 @@
-import { InstrumentationError } from '@rudderstack/integrations-lib';
+import {
+  ConfigurationError,
+  InstrumentationError,
+  OAuthSecretError,
+} from '@rudderstack/integrations-lib';
 
 import { HashingType, processAudienceRecord, type AudienceField } from '../../util/audienceUtils';
 
 import { RecordAction } from '../../../types/rudderEvents';
-import { AUTHENTICATION_TYPES, ERROR_MESSAGES } from './constants';
+import { ACCOUNT_DEFINITION_NAMES, ERROR_MESSAGES } from './constants';
 import type {
   Action,
   ActionConfig,
   ActionFieldConfig,
-  AuthenticationType,
+  CustomAudienceAccountAuthHandler,
+  CustomAudienceAuthMetadata,
   CustomAudienceConnectionDestConfig,
   CustomAudienceDestConfig,
+  CustomAudienceDestination,
+  ParsedCustomAudienceDeliveryAccount,
   CustomAudienceHeader,
   CustomMapping,
 } from './types';
+import { CustomAudienceAuthMetadataSchema, CustomAudienceDeliveryAccountSchema } from './types';
 
 export const lookupActionConfig = (
   action: Action,
@@ -136,27 +144,108 @@ export const processFields = (
   return processed;
 };
 
-const buildAuthHeaders = (
-  authenticationType: AuthenticationType,
-  destConfig: CustomAudienceDestConfig,
-): Record<string, string> => {
-  switch (authenticationType) {
-    case AUTHENTICATION_TYPES.NO_AUTH:
-      return {};
-    case AUTHENTICATION_TYPES.BASIC_AUTH: {
-      // Schema guarantees these fields are present when authenticationType === basicAuth.
-      const encoded = Buffer.from(
-        `${destConfig.basicAuthUserName!}:${destConfig.basicAuthPassword!}`,
-      ).toString('base64');
-      return { Authorization: `Basic ${encoded}` };
-    }
-    case AUTHENTICATION_TYPES.BEARER_TOKEN:
-      return { Authorization: `Bearer ${destConfig.bearerToken!}` };
-    case AUTHENTICATION_TYPES.API_KEY:
-      return { [destConfig.apiKeyName!]: destConfig.apiKeyValue! };
-    default:
-      return {};
+const buildBasicAuthHeader = (username: string, password: string): Record<string, string> => ({
+  Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
+});
+
+const buildBearerTokenHeader = (token: string): Record<string, string> => ({
+  Authorization: `Bearer ${token}`,
+});
+
+const buildApiKeyHeader = (name: string, value: string): Record<string, string> => ({
+  [name]: value,
+});
+
+const requireAccountValues = (
+  account: ParsedCustomAudienceDeliveryAccount,
+  values: Array<{ field: string; value: unknown }>,
+): string[] => {
+  const missingFields = values
+    .filter(({ value }) => typeof value !== 'string' || value.length === 0)
+    .map(({ field }) => field);
+  if (missingFields.length > 0) {
+    throw new ConfigurationError(
+      ERROR_MESSAGES.INCOMPLETE_ACCOUNT(account.accountDefinitionName!, missingFields),
+    );
   }
+  return values.map(({ value }) => value as string);
+};
+
+const buildOAuthHeader: CustomAudienceAccountAuthHandler = (_account, metadata) => {
+  const parsedMetadata = CustomAudienceAuthMetadataSchema.safeParse(metadata);
+  if (!parsedMetadata.success) {
+    throw new OAuthSecretError('OAuth access token is unavailable in event metadata.');
+  }
+  if (parsedMetadata.data.isPreview) return buildBearerTokenHeader('********');
+  return buildBearerTokenHeader(parsedMetadata.data.secret.accessToken);
+};
+
+const ACCOUNT_AUTH_HANDLERS: Record<string, CustomAudienceAccountAuthHandler> = {
+  [ACCOUNT_DEFINITION_NAMES.BASIC_AUTH]: (account) => {
+    const [username, password] = requireAccountValues(account, [
+      { field: 'options.basicAuthUserName', value: account.options?.basicAuthUserName },
+      { field: 'secret.basicAuthPassword', value: account.secret?.basicAuthPassword },
+    ]);
+    return buildBasicAuthHeader(username, password);
+  },
+  [ACCOUNT_DEFINITION_NAMES.BEARER_TOKEN]: (account) => {
+    const [token] = requireAccountValues(account, [
+      { field: 'secret.bearerToken', value: account.secret?.bearerToken },
+    ]);
+    return buildBearerTokenHeader(token);
+  },
+  [ACCOUNT_DEFINITION_NAMES.API_KEY]: (account) => {
+    const [name, value] = requireAccountValues(account, [
+      { field: 'options.apiKeyName', value: account.options?.apiKeyName },
+      { field: 'secret.apiKeyValue', value: account.secret?.apiKeyValue },
+    ]);
+    return buildApiKeyHeader(name, value);
+  },
+  [ACCOUNT_DEFINITION_NAMES.CLIENT_CREDENTIALS]: buildOAuthHeader,
+  [ACCOUNT_DEFINITION_NAMES.OAUTH_AUTH_CODE]: buildOAuthHeader,
+} satisfies Record<
+  (typeof ACCOUNT_DEFINITION_NAMES)[keyof typeof ACCOUNT_DEFINITION_NAMES],
+  CustomAudienceAccountAuthHandler
+>;
+
+const resolveAccountAuth = (
+  deliveryAccount: unknown,
+  metadata?: CustomAudienceAuthMetadata,
+): Record<string, string> => {
+  const parsedAccount = CustomAudienceDeliveryAccountSchema.safeParse(deliveryAccount);
+  if (!parsedAccount.success) {
+    throw new ConfigurationError(ERROR_MESSAGES.MISSING_DELIVERY_ACCOUNT);
+  }
+  const account = parsedAccount.data;
+  if (!account.accountDefinitionName) {
+    throw new ConfigurationError(ERROR_MESSAGES.MISSING_ACCOUNT_DEFINITION);
+  }
+  const handler = ACCOUNT_AUTH_HANDLERS[account.accountDefinitionName];
+  if (!handler) {
+    throw new ConfigurationError(
+      ERROR_MESSAGES.UNKNOWN_ACCOUNT_DEFINITION(account.accountDefinitionName),
+    );
+  }
+  return handler(account, metadata);
+};
+
+export const resolveAuth = (
+  destination: CustomAudienceDestination,
+  metadata?: CustomAudienceAuthMetadata,
+): Record<string, string> => {
+  const { Config: destConfig, deliveryAccount } = destination;
+  if (destConfig.authenticationEnabled === false) return {};
+
+  const hasLinkedAccount =
+    typeof destConfig.rudderAccountId === 'string' && destConfig.rudderAccountId.length > 0;
+  if (destConfig.authenticationEnabled === true) {
+    if (!hasLinkedAccount) {
+      throw new ConfigurationError(ERROR_MESSAGES.MISSING_ACCOUNT_ID);
+    }
+    return resolveAccountAuth(deliveryAccount, metadata);
+  }
+  if (hasLinkedAccount) return resolveAccountAuth(deliveryAccount, metadata);
+  return {};
 };
 
 const flattenConfigHeaders = (
@@ -173,9 +262,10 @@ const flattenConfigHeaders = (
 };
 
 export const buildRequestHeaders = (
-  destConfig: CustomAudienceDestConfig,
+  destination: CustomAudienceDestination,
+  metadata?: CustomAudienceAuthMetadata,
 ): Record<string, string> => ({
   'Content-Type': 'application/json',
-  ...flattenConfigHeaders(destConfig.headers),
-  ...buildAuthHeaders(destConfig.authenticationType, destConfig),
+  ...flattenConfigHeaders(destination.Config.headers),
+  ...resolveAuth(destination, metadata),
 });

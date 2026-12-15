@@ -7,6 +7,10 @@ const useMetricsAggregator = process.env.USE_METRICS_AGGREGATOR === 'true';
 const instanceID = process.env.INSTANCE_ID || 'localhost';
 const prefix = 'transformer';
 const defaultLabels = { instanceName: instanceID };
+// User transform summaries are labelled per transformation and scraped per pod, so they export no
+// quantiles by default, only _sum and _count. Set to 'false' to keep the default quantiles.
+const emptyUserTransformPercentiles = process.env.EMPTY_USER_TRANSFORM_PERCENTILES !== 'false';
+const userTransformPercentiles = emptyUserTransformPercentiles ? [] : undefined;
 
 function appendPrefix(name) {
   return `${prefix}_${name}`;
@@ -388,6 +392,12 @@ class Prometheus {
         labelNames: ['destinationType', 'destinationId'],
       },
       {
+        name: 'destination_integration_already_delivered_count',
+        help: 'Destination integration jobs delivered during transformation',
+        type: 'counter',
+        labelNames: ['destType', 'workspaceId', 'destinationId'],
+      },
+      {
         name: 'shopify_client_side_identifier_event',
         help: 'shopify_client_side_identifier_event',
         type: 'counter',
@@ -510,8 +520,13 @@ class Prometheus {
           'sourceId',
         ],
       },
-
       // Gauges
+      {
+        name: 'delivery_compression_inflight',
+        help: 'GZIP proxy deliveries currently being compressed',
+        type: 'gauge',
+        labelNames: [],
+      },
       {
         name: 'v0_transformation_time',
         help: 'v0_transformation_time',
@@ -823,6 +838,23 @@ class Prometheus {
           16777216, 52428800,
         ],
       },
+      {
+        name: 'delivery_compressed_payload_size_bytes',
+        help: 'Wire size in bytes of the GZIP proxy delivery body',
+        type: 'histogram',
+        labelNames: ['destType', 'endpointPath', 'workspaceId'],
+        buckets: [
+          64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 65536, 262144, 1048576, 4194304,
+          16777216, 52428800,
+        ],
+      },
+      {
+        name: 'delivery_compression_duration_seconds',
+        help: 'Time spent preparing GZIP proxy delivery in seconds',
+        type: 'histogram',
+        labelNames: ['destType', 'endpointPath', 'workspaceId'],
+        buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10],
+      },
 
       // tracking plan metrics:
       // counter
@@ -1097,6 +1129,7 @@ class Prometheus {
         name: 'user_transform_request_latency_summary',
         help: 'user_transform_request_latency_summary',
         type: 'summary',
+        percentiles: userTransformPercentiles,
         labelNames: [
           'workspaceId',
           'transformationId',
@@ -1109,6 +1142,7 @@ class Prometheus {
         name: 'user_transform_batch_size_summary',
         help: 'user_transform_batch_size_summary',
         type: 'summary',
+        percentiles: userTransformPercentiles,
         labelNames: [
           'workspaceId',
           'transformationId',
@@ -1121,6 +1155,7 @@ class Prometheus {
         name: 'user_transform_function_latency_summary',
         help: 'user_transform_function_latency_summary',
         type: 'summary',
+        percentiles: userTransformPercentiles,
         labelNames: [
           'identifier',
           'testMode',
@@ -1137,6 +1172,7 @@ class Prometheus {
         name: 'user_transform_used_heap_size',
         help: 'user_transform_used_heap_size',
         type: 'summary',
+        percentiles: userTransformPercentiles,
         labelNames: [
           'identifier',
           'testMode',

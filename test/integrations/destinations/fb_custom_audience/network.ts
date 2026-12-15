@@ -1,3 +1,4 @@
+import { secret1 } from './maskedSecrets';
 export const networkCallsData = [
   {
     httpReq: {
@@ -9,7 +10,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'successResponse',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -76,7 +77,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'permissionMissingError',
       },
       params: {
-        access_token: 'BCD',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -118,7 +119,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'audienceUnavailableError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -160,7 +161,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'audienceDeletedError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -227,7 +228,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'failedToUpdateAudienceError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -294,7 +295,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'parameterExceededError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -361,7 +362,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'tooManyCallsError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -425,10 +426,77 @@ export const networkCallsData = [
       method: 'DELETE',
       endpoint: 'https://graph.facebook.com/v25.0/aud1/users',
       headers: {
+        'test-dest-response-key': 'hourlyLimitError',
+      },
+      params: {
+        access_token: secret1,
+      },
+      userId: '',
+      body: {
+        JSON: {
+          payload: {
+            is_raw: true,
+            data_source: {
+              sub_type: 'ANYTHING',
+            },
+            schema: [
+              'EMAIL',
+              'DOBM',
+              'DOBD',
+              'DOBY',
+              'PHONE',
+              'GEN',
+              'FI',
+              'MADID',
+              'ZIP',
+              'ST',
+              'COUNTRY',
+            ],
+            data: [
+              [
+                'shrouti@abc.com',
+                '2',
+                '13',
+                '2013',
+                '@09432457768',
+                'f',
+                'Ms.',
+                'ABC',
+                'ZIP ',
+                '123abc ',
+                'IN',
+              ],
+            ],
+          },
+        },
+        XML: {},
+        JSON_ARRAY: {},
+        FORM: {},
+      },
+      files: {},
+    },
+    httpRes: {
+      data: {
+        error: {
+          code: 613,
+          message: '(#613) Hourly limit for this API call has been exceeded',
+          type: 'OAuthException',
+        },
+      },
+      status: 429,
+    },
+  },
+  {
+    httpReq: {
+      version: '1',
+      type: 'REST',
+      method: 'DELETE',
+      endpoint: 'https://graph.facebook.com/v25.0/aud1/users',
+      headers: {
         'test-dest-response-key': 'code200PermissionError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -496,7 +564,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'accessTokenInvalidError',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -542,7 +610,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'accessTokenInvalidError-2',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -585,7 +653,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'htmlResponse',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -646,7 +714,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'validAccessToken',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -688,7 +756,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'messagingTOSNotAccepted',
       },
       params: {
-        access_token: 'XYZ',
+        access_token: secret1,
       },
       userId: '',
       body: {
@@ -721,6 +789,49 @@ export const networkCallsData = [
     },
   },
   {
+    httpReq: {
+      version: '1',
+      type: 'REST',
+      method: 'DELETE',
+      endpoint: 'https://graph.facebook.com/v25.0/aud-new/users',
+      headers: {
+        'test-dest-response-key': 'audiencePermissionDenied',
+      },
+      params: {
+        access_token: secret1,
+      },
+      userId: '',
+      body: {
+        JSON: {
+          payload: {
+            is_raw: true,
+            data_source: {
+              sub_type: 'ANYTHING',
+            },
+            schema: ['DOBY', 'PHONE', 'GEN', 'FI', 'MADID', 'ZIP', 'ST', 'COUNTRY'],
+            data: [['2013', '@09432457768', 'f', 'Ms.', 'ABC', 'ZIP ', '123abc ', 'IN']],
+          },
+        },
+        XML: {},
+        JSON_ARRAY: {},
+        FORM: {},
+      },
+      files: {},
+    },
+    httpRes: {
+      data: {
+        error: {
+          message:
+            'This audience is not eligible for marketing messages processing. Verify that the ad account and calling app are permitted to manage subscriber lists.',
+          type: 'OAuthException',
+          code: 10,
+          fbtrace_id: 'fbtrace_id',
+        },
+      },
+      status: 400,
+    },
+  },
+  {
     // Reproduces the shape observed in the INT-6978 incident: a non-2xx status from
     // Facebook's edge/infra layer with no `{ error: {...} }` envelope (empty body).
     httpReq: {
@@ -732,7 +843,7 @@ export const networkCallsData = [
         'test-dest-response-key': 'infraFailureNoErrorField',
       },
       params: {
-        access_token: 'ABC',
+        access_token: secret1,
       },
       userId: '',
       body: {

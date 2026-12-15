@@ -1,3 +1,4 @@
+import { gzipSync } from 'zlib';
 import { runPipelineStep } from './runPipelineStep';
 import { RunContextImpl } from './runContext';
 import { buildRouterTransformBody } from './routerTransformRequest';
@@ -8,6 +9,7 @@ import type {
   RouterTransformRequestBody,
   RunContext,
   SeededEvent,
+  VendorResponseObservation,
 } from './types';
 
 const ctx = (): RunContext =>
@@ -28,8 +30,8 @@ const routerOutput = (jobIds: number[], statusCode = 200) => ({
   statusCode,
 });
 
-const failedRouterOutput = (jobIds: number[]) => ({
-  ...routerOutput(jobIds, 400),
+const failedRouterOutput = (jobIds: number[], statusCode = 400) => ({
+  ...routerOutput(jobIds, statusCode),
   batchedRequest: undefined,
   error: 'event is missing a required field',
   statTags: { errorCategory: 'transformation' },
@@ -101,6 +103,9 @@ describe('buildRouterTransformBody', () => {
     expect(body.input.map((i) => i.metadata.jobId)).toEqual([11, 22]);
     expect(body.input.map((i) => i.message)).toEqual([event('a'), event('b')]);
     body.input.forEach((i) => expect(i.destination.Config).toEqual({ apiKey: 'k' }));
+    body.input.forEach((i) =>
+      expect(i.destination.DestinationDefinition).toEqual({ Name: 'DEST' }),
+    );
   });
 
   it('applies metadataOverride to every input, not just the first', () => {
@@ -189,6 +194,177 @@ describe('runPipelineStep — seeding', () => {
       ),
     ).rejects.toThrow('seeded no events');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('runPipelineStep — gzip vendor assertions', () => {
+  const secret = 'never-print-this-secret';
+  const expected = {
+    endpoint: '/collect',
+    bodyFormat: 'GZIP' as const,
+    accepts: (status: number, body: unknown) => status === 200 && body === 'ok',
+  };
+  const step = (
+    request: NonNullable<PipelineStep['expectedRequests']>[number] = expected,
+  ): PipelineStep => ({
+    stepType: 'pipeline',
+    name: 'gzip assertion',
+    seed: () => event('test'),
+    expectedOutputs: 1,
+    expectedRequests: [request],
+  });
+  const liveHttp = (
+    body: Record<string, unknown>,
+    status = 200,
+    sentRequest: VendorResponseObservation['request'] = {
+      headers: { 'Content-Encoding': 'gzip', Authorization: secret },
+      data: gzipSync((body.GZIP as { payload?: string } | undefined)?.payload ?? ''),
+    },
+  ): LiveHttpClient => ({
+    post: async (url, request, onVendorResponse) => {
+      if (url === '/routerTransform') {
+        const jobIds = (request as RouterTransformRequestBody).input.map((i) => i.metadata.jobId);
+        const output = routerOutput(jobIds);
+        return {
+          status: 200,
+          body: {
+            output: [
+              {
+                ...output,
+                batchedRequest: {
+                  ...output.batchedRequest,
+                  headers: { Authorization: secret },
+                  body,
+                },
+              },
+            ],
+          },
+        };
+      }
+      onVendorResponse?.({
+        status,
+        body: status === 200 ? 'ok' : { secret },
+        request: sentRequest,
+      });
+      const jobIds = (request as { metadata: { jobId: number }[] }).metadata.map((m) => m.jobId);
+      return { status: 200, body: deliveredProxyOutput(jobIds) };
+    },
+  });
+
+  it('accepts an exclusive GZIP body sent with gzip encoding and matching decompressed bytes', async () => {
+    await expect(
+      run(step(), liveHttp({ GZIP: { payload: 'compressed-by-proxy' } })),
+    ).resolves.toBeUndefined();
+  });
+
+  it('accepts a non-GZIP body when the format assertion is omitted', async () => {
+    const { bodyFormat: _bodyFormat, ...withoutGzipAssertion } = expected;
+    await expect(
+      run(step(withoutGzipAssertion), liveHttp({ JSON: { key: secret } })),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    { name: 'missing gzip', body: { JSON: { key: secret } } },
+    { name: 'empty gzip', body: { GZIP: {} } },
+    { name: 'mixed formats', body: { GZIP: { payload: secret }, FORM: { key: secret } } },
+  ])('rejects $name without leaking request data', async ({ body }) => {
+    const error = await run(step(), liveHttp(body)).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(error).toContain('exclusive non-empty GZIP');
+    expect(error).not.toContain(secret);
+  });
+
+  it.each([
+    {
+      name: 'missing gzip encoding header',
+      request: { headers: { Authorization: secret }, data: gzipSync(secret) },
+      message: 'missing Content-Encoding: gzip',
+    },
+    {
+      name: 'missing gzip magic bytes',
+      request: {
+        headers: { 'Content-Encoding': 'gzip', Authorization: secret },
+        data: Buffer.from('plain text'),
+      },
+      message: 'missing gzip magic bytes',
+    },
+    {
+      name: 'invalid gzip data',
+      request: {
+        headers: { 'Content-Encoding': 'gzip', Authorization: secret },
+        data: Buffer.from([0x1f, 0x8b, 0, 0]),
+      },
+      message: 'gzip decompression failed',
+    },
+    {
+      name: 'different decompressed payload',
+      request: {
+        headers: { 'Content-Encoding': 'gzip', Authorization: secret },
+        data: gzipSync('different payload'),
+      },
+      message: 'gzip payload differs from router output',
+    },
+  ])('rejects $name without leaking credentials or bytes', async ({ request, message }) => {
+    const error = await run(step(), liveHttp({ GZIP: { payload: secret } }, 200, request)).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(error).toContain(message);
+    expect(error).not.toContain(secret);
+    expect(error).not.toContain('plain text');
+  });
+
+  it('rejects a mismatched endpoint without leaking the request', async () => {
+    const error = await run(
+      step({ ...expected, endpoint: '/different' }),
+      liveHttp({ GZIP: { payload: secret } }),
+    ).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(error).toContain('expected endpoint /different');
+    expect(error).not.toContain(secret);
+  });
+
+  it('rejects a vendor predicate error without leaking its details', async () => {
+    const error = await run(
+      step({
+        ...expected,
+        accepts: () => {
+          throw new Error(secret);
+        },
+      }),
+      liveHttp({ GZIP: { payload: secret } }),
+    ).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(error).toContain('vendor response failed acceptance check (HTTP 200)');
+    expect(error).not.toContain(secret);
+  });
+
+  it('rejects a failed vendor response even if the proxy claims success', async () => {
+    const error = await run(step(), liveHttp({ GZIP: { payload: secret } }, 400)).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(error).toContain('vendor response failed acceptance check (HTTP 400)');
+    expect(error).not.toContain(secret);
+  });
+
+  it('rejects a mismatched vendor body even if HTTP 200 and proxy delivery succeeded', async () => {
+    const error = await run(
+      step({ endpoint: '/collect', accepts: () => false }),
+      liveHttp({ GZIP: { payload: secret } }),
+    ).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(error).toContain('vendor response failed acceptance check (HTTP 200)');
+    expect(error).not.toContain(secret);
   });
 });
 
@@ -416,5 +592,114 @@ describe('runPipelineStep — transform failures', () => {
         http,
       ),
     ).rejects.toThrow('failed to transform');
+  });
+});
+
+describe('runPipelineStep — outputs rudder-server does not deliver', () => {
+  // Answers /routerTransform with one output per job, using the status `statusFor` picks per job.
+  const stubHttpWithStatuses = (
+    calls: { url: string; body: unknown }[],
+    statusFor: (jobIndex: number) => number,
+  ): LiveHttpClient => ({
+    post: async (url: string, body: object): Promise<LiveHttpResponse> => {
+      calls.push({ url, body });
+      if (url === '/routerTransform') {
+        const jobIds = (body as RouterTransformRequestBody).input.map((i) => i.metadata.jobId);
+        return {
+          status: 200,
+          body: { output: jobIds.map((jobId, index) => routerOutput([jobId], statusFor(index))) },
+        };
+      }
+      const proxyJobIds = (body as { metadata: { jobId: number }[] }).metadata.map((m) => m.jobId);
+      return { status: 200, body: deliveredProxyOutput(proxyJobIds) };
+    },
+  });
+
+  const proxyCalls = (calls: { url: string }[]) =>
+    calls.filter((c) => c.url !== '/routerTransform');
+
+  it.each([
+    [299, 'handled by the transformer'],
+    [298, 'filtered'],
+  ])('completes a %i (%s) output without proxying it', async (statusCode) => {
+    const calls: { url: string; body: unknown }[] = [];
+    await run(
+      {
+        stepType: 'pipeline',
+        name: 'suppressed',
+        seed: () => event('a'),
+        expectedProxyRequests: 0,
+      },
+      stubHttpWithStatuses(calls, () => statusCode),
+    );
+    expect(proxyCalls(calls)).toHaveLength(0);
+  });
+
+  it('proxies only the 200 output when a batch mixes delivered and suppressed jobs', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    await run(
+      {
+        stepType: 'pipeline',
+        name: 'mixed',
+        seed: () => [event('a'), event('b')],
+        expectedOutputs: 2,
+        expectedProxyRequests: 1,
+      },
+      stubHttpWithStatuses(calls, (index) => (index === 0 ? 200 : 299)),
+    );
+    expect(proxyCalls(calls)).toHaveLength(1);
+  });
+
+  it('fails a step that expects a proxy request when the output was suppressed', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    await expect(
+      run(
+        {
+          stepType: 'pipeline',
+          name: 'expects delivery',
+          seed: () => event('a'),
+          expectedProxyRequests: 1,
+        },
+        stubHttpWithStatuses(calls, () => 299),
+      ),
+    ).rejects.toThrow();
+  });
+});
+
+// Answers /routerTransform with one failed output per seeded event.
+const transformFailHttp = (
+  calls: { url: string; body: unknown }[],
+  statusCode: number,
+): LiveHttpClient => ({
+  post: async (url: string, body: object): Promise<LiveHttpResponse> => {
+    calls.push({ url, body });
+    const jobIds = (body as RouterTransformRequestBody).input.map((i) => i.metadata.jobId);
+    return {
+      status: 200,
+      body: { output: jobIds.map((jobId) => failedRouterOutput([jobId], statusCode)) },
+    };
+  },
+});
+
+const transformFailStep: PipelineStep = {
+  stepType: 'pipeline',
+  name: 'transform fails',
+  seed: () => event('a'),
+  expectedFailure: { transformStatusCode: 500 },
+};
+
+describe('runPipelineStep — expected transform failure', () => {
+  it('passes when every output fails with the declared status, without delivering', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    await expect(run(transformFailStep, transformFailHttp(calls, 500))).resolves.toBeUndefined();
+    expect(calls.map((c) => c.url)).toEqual(['/routerTransform']);
+  });
+
+  it('fails when the transform fails with a different status', async () => {
+    await expect(run(transformFailStep, transformFailHttp([], 400))).rejects.toThrow();
+  });
+
+  it('fails when the transform succeeds', async () => {
+    await expect(run(transformFailStep, stubHttp([]))).rejects.toThrow();
   });
 });

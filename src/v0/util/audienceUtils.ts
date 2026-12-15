@@ -30,6 +30,29 @@ export interface AudienceField {
   validate?: (normalized: unknown) => boolean;
 }
 
+export type StringFieldConfig = {
+  normalize: (v: string) => string;
+  validate: (v: string) => boolean;
+  hashingType: HashingType;
+};
+
+/**
+ * Bridges string-typed field configs to the unknown-typed AudienceField interface.
+ */
+export const toAudienceFieldConfig = (
+  stringConfig: Record<string, StringFieldConfig>,
+): Record<string, AudienceField> =>
+  Object.fromEntries(
+    Object.entries(stringConfig).map(([key, { normalize, validate, ...rest }]) => [
+      key,
+      {
+        ...rest,
+        normalize: (v: unknown) => normalize(String(v)),
+        validate: (v: unknown) => validate(v as string),
+      },
+    ]),
+  );
+
 const PHONE_NUMBER_REGEX = /^\+?\d+$/;
 
 /**
@@ -44,6 +67,9 @@ function hashValue(value: string, hashingType: HashingType): string {
   }
   return hashFunction(value);
 }
+
+export const isAlreadyHashed = (value: string, hashingType: HashingType): boolean =>
+  HASHING_CONFIG[hashingType]?.regex.test(value) ?? false;
 
 interface AudienceDestination {
   workspaceId: string;
@@ -67,8 +93,8 @@ export const validateHashingConsistency = (
 ): void => {
   const { workspaceId, id: destinationId, type: destType, config } = destination;
   const { isHashRequired } = config;
-  const isAlreadyHashed = HASHING_CONFIG[hashingType]?.regex.test(sourceValue) ?? false;
-  if (isHashRequired && isAlreadyHashed) {
+  const looksHashed = isAlreadyHashed(sourceValue, hashingType);
+  if (isHashRequired && looksHashed) {
     stats.increment('audience_hashing_inconsistency', {
       propertyName,
       type: 'hashed_when_hash_enabled',
@@ -80,7 +106,7 @@ export const validateHashingConsistency = (
       `Hashing is enabled but the value for field ${propertyName} appears to already be hashed. Either disable hashing or send unhashed data.`,
     );
   }
-  if (!isHashRequired && !isAlreadyHashed) {
+  if (!isHashRequired && !looksHashed) {
     stats.increment('audience_hashing_inconsistency', {
       propertyName,
       type: 'unhashed_when_hash_disabled',

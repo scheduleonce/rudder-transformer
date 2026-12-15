@@ -2,12 +2,25 @@ import request from 'supertest';
 import { createHttpTerminator } from 'http-terminator';
 import Koa from 'koa';
 import bodyParser from 'koa-bodyparser';
+import axios from 'axios';
+import MockAxiosAdapter from 'axios-mock-adapter';
 import { applicationRoutes } from '../../routes';
 import { NativeIntegrationDestinationService } from '../../services/destination/nativeIntegration';
 import { ServiceSelector } from '../../helpers/serviceSelector';
 import networkHandlerFactory from '../../adapters/networkHandlerFactory';
 import { FetchHandler } from '../../helpers/fetchHandlers';
 import stats from '../../util/stats';
+import { proxyRequest as frameworkProxyRequest } from '../../adapters/network';
+import { DestinationIntegration } from '../../services/destination/destinationIntegration/destinationIntegration';
+
+jest.mock('../../adapters/network', () => ({
+  ...jest.requireActual('../../adapters/network'),
+  proxyRequest: jest.fn(),
+}));
+
+const mockedFrameworkProxyRequest = frameworkProxyRequest as jest.MockedFunction<
+  typeof frameworkProxyRequest
+>;
 
 // The batching framework's delivery branch returns before the rest of `deliver` runs, so it is
 // reached by forcing the gate rather than by configuration. `null` delegates to the real predicate,
@@ -139,6 +152,43 @@ describe('Delivery controller tests', () => {
   });
 
   describe('Delivery V1 tests', () => {
+    test('retries an EPIPE from the HTTP client for every job', async () => {
+      mockedFrameworkProxyRequest.mockImplementation(
+        jest.requireActual('../../adapters/network').proxyRequest,
+      );
+      const mockAdapter = new MockAxiosAdapter(axios, { onNoMatch: 'throwException' });
+      mockAdapter
+        .onPost('https://example.com/events')
+        .replyOnce(() =>
+          Promise.reject(Object.assign(new Error('broken pipe'), { code: 'EPIPE' })),
+        );
+      try {
+        const metadata = [
+          { jobId: 1, destinationId: 'dest-1', workspaceId: 'ws-1' },
+          { jobId: 2, destinationId: 'dest-1', workspaceId: 'ws-1' },
+        ];
+        const response = await request(server)
+          .post('/v1/destinations/rudder_test/proxy')
+          .send({
+            body: { JSON: { event: 'test' } },
+            metadata,
+            destinationConfig: {},
+            endpoint: 'https://example.com/events',
+            method: 'POST',
+          });
+
+        expect(response.status).toBe(200);
+        expect(response.body.output).toMatchObject({
+          status: 500,
+          response: metadata.map((job) => ({ statusCode: 500, metadata: job })),
+        });
+        expect(mockAdapter.history.post).toHaveLength(1);
+      } finally {
+        mockAdapter.restore();
+        mockedFrameworkProxyRequest.mockReset();
+      }
+    });
+
     test('successful delivery', async () => {
       const testOutput = { status: 200, message: 'success' };
       const mockDestinationService = new NativeIntegrationDestinationService();
@@ -312,7 +362,15 @@ describe('Delivery controller tests', () => {
       // its own return. An integration's `failureReason` can be the whole destination body -
       // `braze_audience` falls through to `JSON.stringify(response)`.
       frameworkDeliveryEnabled = true;
-      jest.spyOn(FetchHandler, 'getDestinationIntegrationHandler').mockReturnValue({} as never);
+      // Framework-owned delivery validates the class before sending, then uses the shared
+      // transport. Keep both dependencies real-shaped so this test reaches response capping.
+      jest
+        .spyOn(FetchHandler, 'getDestinationIntegrationHandler')
+        .mockReturnValue(DestinationIntegration as never);
+      mockedFrameworkProxyRequest.mockResolvedValue({
+        success: true,
+        response: { status: 400, data: {} },
+      } as never);
       handleDeliveryResponseMock.mockReturnValue({
         kind: 'perItem',
         verdicts: Array.from({ length: JOBS }, () => ({

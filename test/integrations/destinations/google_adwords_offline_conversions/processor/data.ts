@@ -1,5 +1,6 @@
 import { authHeader1, secret1, secret401Test } from '../maskedSecrets';
 import { timestampMock } from '../mocks';
+import sha256 from 'sha256';
 
 const API_VERSION = 'v25';
 
@@ -4077,9 +4078,12 @@ export const data = [
                 email: 'alex@example.com',
                 gclid: 'gclid',
                 product_id: '123445',
+                merchantId: '123456789',
+                feedCountryCode: 'US',
+                feedLanguageCode: 'en',
                 custom_key: 'CUSTOM_KEY',
                 CUSTOM_KEY: 'CUSTOM_VALUE',
-                quantity: 123,
+                quantity: '123',
               },
               integrations: {
                 All: true,
@@ -4092,6 +4096,7 @@ export const data = [
                 access_token: secret1,
                 refresh_token: 'efgh5678',
               },
+              workspaceId: 'workspace-item-attribution',
             },
             destination: {
               Config: {
@@ -4206,6 +4211,13 @@ export const data = [
                           order_id: 'order id',
                           currency_code: 'INR',
                           transaction_date_time: '2019-10-14 16:45:18+05:30',
+                          item_attribute: {
+                            item_id: '123445',
+                            merchant_id: 123456789,
+                            country_code: 'US',
+                            language_code: 'en',
+                            quantity: 123,
+                          },
                           CUSTOM_KEY: 'CUSTOM_VALUE',
                           conversion_action: 'customers/1112223333/conversionActions/848898416',
                         },
@@ -4237,6 +4249,7 @@ export const data = [
                 access_token: secret1,
                 refresh_token: 'efgh5678',
               },
+              workspaceId: 'workspace-item-attribution',
             },
             statusCode: 200,
           },
@@ -4244,6 +4257,9 @@ export const data = [
       },
     },
     mockFns: timestampMock,
+    envOverrides: {
+      GAOC_STORE_SALES_ITEM_ATTRIBUTION: 'workspace-item-attribution',
+    },
   },
   {
     name: 'google_adwords_offline_conversions',
@@ -4407,7 +4423,7 @@ export const data = [
               properties: {
                 loyaltyFraction: 1,
                 item_id: 'item id',
-                merchant_id: 'merchant id',
+                merchant_id: '123456',
                 currency: 'INR',
                 revenue: '100',
                 store_code: 'store code',
@@ -4426,6 +4442,7 @@ export const data = [
                 access_token: secret1,
                 refresh_token: 'efgh5678',
               },
+              workspaceId: 'workspace-item-attribution',
             },
             destination: {
               Config: {
@@ -4570,6 +4587,7 @@ export const data = [
                 access_token: secret1,
                 refresh_token: 'efgh5678',
               },
+              workspaceId: 'workspace-item-attribution',
             },
             statusCode: 200,
           },
@@ -4577,6 +4595,9 @@ export const data = [
       },
     },
     mockFns: timestampMock,
+    envOverrides: {
+      GAOC_STORE_SALES_ITEM_ATTRIBUTION: 'another-workspace',
+    },
   },
   {
     name: 'google_adwords_offline_conversions',
@@ -4605,7 +4626,6 @@ export const data = [
               userId: '12345',
               properties: {
                 item_id: 'item id',
-                merchant_id: 'merchant id',
                 currency: 'INR',
                 revenue: '100',
                 store_code: 'store code',
@@ -4624,6 +4644,7 @@ export const data = [
                 access_token: secret1,
                 refresh_token: 'efgh5678',
               },
+              workspaceId: 'workspace-item-attribution',
             },
             destination: {
               Config: {
@@ -4769,6 +4790,7 @@ export const data = [
                 access_token: secret1,
                 refresh_token: 'efgh5678',
               },
+              workspaceId: 'workspace-item-attribution',
             },
             statusCode: 200,
           },
@@ -4776,6 +4798,9 @@ export const data = [
       },
     },
     mockFns: (_) => timestampMock(_, '2023-02-06 19:44:25+05:30'),
+    envOverrides: {
+      GAOC_STORE_SALES_ITEM_ATTRIBUTION: 'workspace-item-attribution',
+    },
   },
   {
     name: 'google_adwords_offline_conversions',
@@ -5936,6 +5961,528 @@ export const data = [
       },
     },
     mockFns: timestampMock,
+  },
+  {
+    id: 'gaoc_processor_missing_properties_click_without_identifier',
+    name: 'google_adwords_offline_conversions',
+    description:
+      'A click conversion without properties or user identifiers returns an instrumentation error',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            message: {
+              event: 'Missing Properties Click',
+              type: 'track',
+              originalTimestamp: '2019-10-14T11:15:18.299Z',
+            },
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            destination: {
+              Config: {
+                customerId: '111-222-3333',
+                subAccount: true,
+                loginCustomerId: 'login-customer-id',
+                eventsToOfflineConversionsTypeMapping: [
+                  {
+                    from: 'Missing Properties Click',
+                    to: 'click',
+                  },
+                ],
+                eventsToConversionsNamesMapping: [
+                  {
+                    from: 'Missing Properties Click',
+                    to: 'Sign-up - click',
+                  },
+                ],
+                customVariables: [],
+                UserIdentifierSource: 'FIRST_PARTY',
+                conversionEnvironment: 'WEB',
+                hashUserIdentifier: true,
+                defaultUserIdentifier: 'email',
+                validateOnly: false,
+              },
+            },
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            error:
+              'Either an email address or a phone number is required for user identification when none of gclid, wbraid, or gbraid is provided.',
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            statTags: {
+              destType: 'GOOGLE_ADWORDS_OFFLINE_CONVERSIONS',
+              errorCategory: 'dataValidation',
+              errorType: 'instrumentation',
+              feature: 'processor',
+              implementation: 'native',
+              module: 'destination',
+            },
+            statusCode: 400,
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'gaoc_processor_missing_properties_click_with_traits_email',
+    name: 'google_adwords_offline_conversions',
+    description: 'A click conversion without properties uses an email from context traits',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            message: {
+              context: {
+                traits: {
+                  email: 'alex@example.com',
+                },
+              },
+              event: 'Missing Properties Click',
+              type: 'track',
+              originalTimestamp: '2019-10-14T11:15:18.299Z',
+            },
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            destination: {
+              Config: {
+                customerId: '111-222-3333',
+                subAccount: true,
+                loginCustomerId: 'login-customer-id',
+                eventsToOfflineConversionsTypeMapping: [
+                  {
+                    from: 'Missing Properties Click',
+                    to: 'click',
+                  },
+                ],
+                eventsToConversionsNamesMapping: [
+                  {
+                    from: 'Missing Properties Click',
+                    to: 'Sign-up - click',
+                  },
+                ],
+                customVariables: [],
+                UserIdentifierSource: 'FIRST_PARTY',
+                conversionEnvironment: 'WEB',
+                hashUserIdentifier: true,
+                defaultUserIdentifier: 'email',
+                validateOnly: false,
+              },
+            },
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: {
+              version: '1',
+              type: 'REST',
+              method: 'POST',
+              endpoint: `https://googleads.googleapis.com/${API_VERSION}/customers/1112223333:uploadClickConversions`,
+              endpointPath: 'uploadClickConversions',
+              headers: {
+                Authorization: authHeader1,
+                'Content-Type': 'application/json',
+                'login-customer-id': 'logincustomerid',
+              },
+              params: {
+                event: 'Sign-up - click',
+                customerId: '1112223333',
+                customVariables: [],
+                properties: {},
+              },
+              body: {
+                JSON: {
+                  conversions: [
+                    {
+                      userIdentifiers: [
+                        {
+                          userIdentifierSource: 'FIRST_PARTY',
+                          hashedEmail:
+                            '6db61e6dcbcf2390e4a46af426f26a133a3bee45021422fc7ae86e9136f14110',
+                        },
+                      ],
+                      conversionEnvironment: 'WEB',
+                      conversionDateTime: '2019-10-14 16:45:18+05:30',
+                      consent: {
+                        adPersonalization: 'UNSPECIFIED',
+                        adUserData: 'UNSPECIFIED',
+                      },
+                      conversionAction: 'customers/1112223333/conversionActions/848898416',
+                    },
+                  ],
+                  partialFailure: true,
+                },
+                JSON_ARRAY: {},
+                XML: {},
+                FORM: {},
+              },
+              files: {},
+              userId: '',
+            },
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            statusCode: 200,
+          },
+        ],
+      },
+    },
+    mockFns: timestampMock,
+  },
+  {
+    id: 'gaoc_processor_workspace_email_normalization',
+    name: 'google_adwords_offline_conversions',
+    description:
+      'Only the opted-in workspace normalizes Gmail email on click and store conversions',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            message: {
+              type: 'track',
+              event: 'Email Click',
+              originalTimestamp: '2019-10-14T11:15:18.299Z',
+              context: { traits: { email: ' Jane.Doe+ads@GMail.com ' } },
+              properties: { conversionDateTime: '2022-01-01 12:32:45-08:00' },
+            },
+            metadata: {
+              secret: { access_token: secret1, refresh_token: 'efgh5678' },
+              workspaceId: 'workspace-enabled',
+            },
+            destination: {
+              Config: {
+                customerId: '111-222-3333',
+                subAccount: true,
+                loginCustomerId: 'login-customer-id',
+                eventsToOfflineConversionsTypeMapping: [{ from: 'Email Click', to: 'click' }],
+                eventsToConversionsNamesMapping: [{ from: 'Email Click', to: 'Sign-up - click' }],
+                hashUserIdentifier: true,
+                defaultUserIdentifier: 'email',
+                validateOnly: false,
+              },
+            },
+          },
+          {
+            message: {
+              type: 'track',
+              event: 'Email Store',
+              timestamp: '2022-01-01T12:32:45Z',
+              context: { traits: { email: ' Jane.Doe+ads@GMail.com ' } },
+              properties: { revenue: 100, currency: 'USD' },
+            },
+            metadata: {
+              secret: { access_token: secret1, refresh_token: 'efgh5678' },
+              workspaceId: 'workspace-other',
+            },
+            destination: {
+              Config: {
+                customerId: '111-222-3333',
+                subAccount: true,
+                loginCustomerId: 'login-customer-id',
+                eventsToOfflineConversionsTypeMapping: [{ from: 'Email Store', to: 'store' }],
+                eventsToConversionsNamesMapping: [{ from: 'Email Store', to: 'Sign-up - click' }],
+                hashUserIdentifier: true,
+                defaultUserIdentifier: 'email',
+                validateOnly: false,
+              },
+            },
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: {
+              version: '1',
+              type: 'REST',
+              method: 'POST',
+              endpoint: `https://googleads.googleapis.com/${API_VERSION}/customers/1112223333:uploadClickConversions`,
+              endpointPath: 'uploadClickConversions',
+              headers: {
+                Authorization: authHeader1,
+                'Content-Type': 'application/json',
+                'login-customer-id': 'logincustomerid',
+              },
+              params: {
+                event: 'Sign-up - click',
+                customerId: '1112223333',
+                properties: { conversionDateTime: '2022-01-01 12:32:45-08:00' },
+              },
+              body: {
+                JSON: {
+                  conversions: [
+                    {
+                      conversionDateTime: '2022-01-01 12:32:45-08:00',
+                      conversionAction: 'customers/1112223333/conversionActions/848898416',
+                      userIdentifiers: [{ hashedEmail: sha256('janedoe@gmail.com') }],
+                      consent: { adPersonalization: 'UNSPECIFIED', adUserData: 'UNSPECIFIED' },
+                    },
+                  ],
+                  partialFailure: true,
+                },
+                JSON_ARRAY: {},
+                XML: {},
+                FORM: {},
+              },
+              files: {},
+              userId: '',
+            },
+            metadata: {
+              secret: { access_token: secret1, refresh_token: 'efgh5678' },
+              workspaceId: 'workspace-enabled',
+            },
+            statusCode: 200,
+          },
+          {
+            output: {
+              version: '1',
+              type: 'REST',
+              method: 'POST',
+              endpoint: `https://googleads.googleapis.com/${API_VERSION}/customers/1112223333/offlineUserDataJobs`,
+              endpointPath: 'offlineUserDataJobs',
+              headers: {
+                Authorization: authHeader1,
+                'Content-Type': 'application/json',
+                'login-customer-id': 'logincustomerid',
+              },
+              params: { event: 'Sign-up - click', customerId: '1112223333' },
+              body: {
+                JSON: {
+                  event: '1112223333',
+                  isStoreConversion: true,
+                  createJobPayload: {
+                    job: {
+                      type: 'STORE_SALES_UPLOAD_FIRST_PARTY',
+                      storeSalesMetadata: {
+                        loyaltyFraction: '1',
+                        transaction_upload_fraction: '1',
+                      },
+                    },
+                  },
+                  addConversionPayload: {
+                    operations: {
+                      create: {
+                        transaction_attribute: {
+                          transaction_amount_micros: '100000000',
+                          currency_code: 'USD',
+                          transaction_date_time: '2019-10-14 16:45:18+05:30',
+                          conversion_action: 'customers/1112223333/conversionActions/848898416',
+                        },
+                        userIdentifiers: [{ hashedEmail: sha256('Jane.Doe+ads@GMail.com') }],
+                        consent: { adPersonalization: 'UNSPECIFIED', adUserData: 'UNSPECIFIED' },
+                      },
+                    },
+                    enable_partial_failure: false,
+                    enable_warnings: false,
+                    validate_only: false,
+                  },
+                  executeJobPayload: { validate_only: false },
+                },
+                JSON_ARRAY: {},
+                XML: {},
+                FORM: {},
+              },
+              files: {},
+              userId: '',
+            },
+            metadata: {
+              secret: { access_token: secret1, refresh_token: 'efgh5678' },
+              workspaceId: 'workspace-other',
+            },
+            statusCode: 200,
+          },
+        ],
+      },
+    },
+    mockFns: timestampMock,
+    envOverrides: { GAOC_EMAIL_NORMALIZATION: 'workspace-enabled' },
+  },
+  {
+    id: 'gaoc_processor_missing_properties_call',
+    name: 'google_adwords_offline_conversions',
+    description: 'A call conversion without properties returns the existing required-field error',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            message: {
+              event: 'Missing Properties Call',
+              type: 'track',
+              originalTimestamp: '2019-10-14T11:15:18.299Z',
+            },
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            destination: {
+              Config: {
+                customerId: '111-222-3333',
+                subAccount: true,
+                loginCustomerId: 'login-customer-id',
+                eventsToOfflineConversionsTypeMapping: [
+                  {
+                    from: 'Missing Properties Call',
+                    to: 'call',
+                  },
+                ],
+                eventsToConversionsNamesMapping: [
+                  {
+                    from: 'Missing Properties Call',
+                    to: 'Sign-up - click',
+                  },
+                ],
+                customVariables: [],
+                validateOnly: false,
+              },
+            },
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            error: 'Missing required value from "properties.callerId"',
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            statTags: {
+              destType: 'GOOGLE_ADWORDS_OFFLINE_CONVERSIONS',
+              errorCategory: 'dataValidation',
+              errorType: 'instrumentation',
+              feature: 'processor',
+              implementation: 'native',
+              module: 'destination',
+            },
+            statusCode: 400,
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'gaoc_processor_missing_properties_store',
+    name: 'google_adwords_offline_conversions',
+    description: 'A store conversion without properties returns the existing required-field error',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            message: {
+              event: 'Missing Properties Store',
+              type: 'track',
+              originalTimestamp: '2019-10-14T11:15:18.299Z',
+            },
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            destination: {
+              Config: {
+                customerId: '111-222-3333',
+                subAccount: true,
+                loginCustomerId: 'login-customer-id',
+                eventsToOfflineConversionsTypeMapping: [
+                  {
+                    from: 'Missing Properties Store',
+                    to: 'store',
+                  },
+                ],
+                eventsToConversionsNamesMapping: [
+                  {
+                    from: 'Missing Properties Store',
+                    to: 'Sign-up - click',
+                  },
+                ],
+                customVariables: [],
+                hashUserIdentifier: true,
+                defaultUserIdentifier: 'email',
+                validateOnly: false,
+              },
+            },
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            error:
+              'Missing required value from ["properties.conversionValue","properties.total","properties.value","properties.revenue"]',
+            metadata: {
+              secret: {
+                access_token: secret1,
+                refresh_token: 'efgh5678',
+              },
+            },
+            statTags: {
+              destType: 'GOOGLE_ADWORDS_OFFLINE_CONVERSIONS',
+              errorCategory: 'dataValidation',
+              errorType: 'instrumentation',
+              feature: 'processor',
+              implementation: 'native',
+              module: 'destination',
+            },
+            statusCode: 400,
+          },
+        ],
+      },
+    },
   },
   {
     id: 'gaoc_processor_test_searchstream_401_error',
