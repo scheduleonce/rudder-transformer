@@ -3,11 +3,8 @@ import { HashingType } from '../../util/audienceUtils';
 import type { Connection, Destination } from '../../../types/controlPlaneConfig';
 import type { Metadata, RecordAction, RudderRecordV2 } from '../../../types/rudderEvents';
 import type { RouterTransformationRequestData } from '../../../types/destinationTransformation';
-import { AUTHENTICATION_TYPES } from './constants';
 
 export type Action = `${RecordAction}`;
-
-export type AuthenticationType = (typeof AUTHENTICATION_TYPES)[keyof typeof AUTHENTICATION_TYPES];
 
 export const actionFieldConfigSchema = z.object({
   name: z.string(),
@@ -50,20 +47,42 @@ export type CustomAudienceHeader = z.infer<typeof customAudienceHeaderSchema>;
 export const CustomAudienceDestConfigSchema = z
   .object({
     baseUrl: z.string(),
-    authenticationType: z.enum(
-      Object.values(AUTHENTICATION_TYPES) as [AuthenticationType, ...AuthenticationType[]],
-    ),
+    authenticationEnabled: z.boolean().optional(),
     headers: z.array(customAudienceHeaderSchema).optional(),
     actions: actionsSchema,
-    basicAuthUserName: z.string().optional(),
-    basicAuthPassword: z.string().optional(),
-    bearerToken: z.string().optional(),
-    apiKeyName: z.string().optional(),
-    apiKeyValue: z.string().optional(),
   })
   .passthrough();
 
 export type CustomAudienceDestConfig = z.infer<typeof CustomAudienceDestConfigSchema>;
+
+export const CustomAudienceDeliveryAccountSchema = z
+  .object({
+    options: z.record(z.unknown()).nullish(),
+    secret: z.record(z.unknown()).nullish(),
+    accountDefinitionName: z.string().nullish(),
+  })
+  .passthrough();
+
+export type ParsedCustomAudienceDeliveryAccount = z.infer<
+  typeof CustomAudienceDeliveryAccountSchema
+>;
+
+export type CustomAudienceDeliveryAccount = ParsedCustomAudienceDeliveryAccount;
+
+export const CustomAudienceAuthMetadataSchema = z.union([
+  z.object({ isPreview: z.literal(true) }),
+  z.object({
+    isPreview: z.literal(false).optional(),
+    secret: z.object({ accessToken: z.string().min(1) }),
+  }),
+]);
+
+export type CustomAudienceAuthMetadata = z.infer<typeof CustomAudienceAuthMetadataSchema>;
+
+export type CustomAudienceAccountAuthHandler = (
+  account: ParsedCustomAudienceDeliveryAccount,
+  metadata?: CustomAudienceAuthMetadata,
+) => Record<string, string>;
 
 export const customMappingSchema = z.object({
   from: z.string().min(1, 'Custom mapping "from" value must be non-empty'),
@@ -94,7 +113,10 @@ export type CustomAudienceItemBody = {
   record: Record<string, string>;
 };
 
-export type CustomAudienceDestination = Destination<CustomAudienceDestConfig>;
+export type CustomAudienceDestination = Destination<
+  CustomAudienceDestConfig,
+  CustomAudienceDeliveryAccount | null
+>;
 
 export type CustomAudienceConnection = Connection<{
   destination: CustomAudienceConnectionDestConfig;

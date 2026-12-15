@@ -1,17 +1,26 @@
 # syntax=docker/dockerfile:1.4
-FROM ubuntu:22.04 AS base
+FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS nodejs
+
+FROM ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf79d1898956 AS base
 ENV HUSKY 0
 
+# python3 is for node-gyp; libatomic1 is needed by the Node 25+ binary.
 RUN apt-get update \
-  && apt-get install -y curl make g++ \
+  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+  && apt-get install -y ca-certificates curl libatomic1 make g++ python3 \
   && apt-get install -y cpio \
-  && curl -sL https://deb.nodesource.com/setup_22.x | bash \
-  && apt-get install -y nodejs \
   && rm -rf /var/lib/apt/lists/* \
   && rm -rf /var/lib/apt/lists.d/* \
   && apt-get autoremove \
   && apt-get clean \
   && apt-get autoclean
+
+# Keep in step with the Node release in Dockerfile.
+COPY --from=nodejs /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodejs /usr/local/include/node /usr/local/include/node
+COPY --from=nodejs /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 RUN adduser --disabled-password --gecos "" --uid 1000 node
 
@@ -39,7 +48,7 @@ RUN npm run build:ci -- --sourceMap false
 RUN npm run copy
 
 HEALTHCHECK --interval=1s --timeout=30s --retries=30 \
-CMD wget --no-verbose --tries=5 --spider http://localhost:9090/health || exit 1
+CMD curl --fail --silent --show-error http://localhost:9090/health || exit 1
 
 CMD [ "npm", "start" ]
 
@@ -57,6 +66,8 @@ npm run clean:node
 
 FROM base as production
 ENV HUSKY 0
+# isolated-vm requires this on Node >= 20. A deployment that sets its own NODE_OPTIONS replaces it.
+ENV NODE_OPTIONS=--no-node-snapshot
 
 ARG version
 ARG GIT_COMMIT_SHA
@@ -74,7 +85,7 @@ COPY --chown=node:node --from=prodDepsBuilder /home/node/app/node_modules ./node
 COPY --chown=node:node --from=development /home/node/app/dist/ ./dist
 
 HEALTHCHECK --interval=1s --timeout=30s --retries=30 \
-CMD wget --no-verbose --tries=5 --spider http://localhost:9090/health || exit 1
+CMD curl --fail --silent --show-error http://localhost:9090/health || exit 1
 
 CMD [ "npm", "start" ]
 

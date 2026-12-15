@@ -11,7 +11,6 @@ const API_CALL = 'api_call_count';
 const JSON_MIME_TYPE = 'application/json';
 
 const FEATURE_FILTER_CODE = 'filter-code';
-const FEATURE_GZIP_SUPPORT = 'gzip-support';
 
 const VDM_V2_SCHEMA_VERSION = '1.1';
 
@@ -30,8 +29,8 @@ const HTTP_STATUS_CODES = {
   RESET_CONTENT: 205,
   PARTIAL_CONTENT: 206,
   MULTI_STATUS: 207,
-  // Rudder-server-recognized: 2xx transport success, but the destination
-  // response indicated a per-item warning worth surfacing to alerting.
+  // Reserved for rudder-server's delivered-with-warning flow; destination
+  // response handlers must not reuse this success code for rejected events.
   DELIVERED_WITH_WARNING: 296,
   FILTER_EVENTS: 298,
   SUPPRESS_EVENTS: 299,
@@ -100,7 +99,6 @@ module.exports = {
   HTTP_STATUS_CODES,
   USER_LEAD_CACHE_TTL,
   FEATURE_FILTER_CODE,
-  FEATURE_GZIP_SUPPORT,
   VDM_V2_SCHEMA_VERSION,
   ERROR_MESSAGES,
 };

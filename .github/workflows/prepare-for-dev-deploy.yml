@@ -14,8 +14,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.sha }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   generate-tag-names:
@@ -28,13 +27,14 @@ jobs:
       tag_name_ut: ${{ steps.gen_tag_names.outputs.tag_name_ut }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Generate Tag Names
@@ -91,19 +91,21 @@ jobs:
 
   restart-k8s-deployment:
     name: Restart K8s Deployment
-    runs-on: [self-hosted, ubuntu-22-amd]
+    runs-on: arc-amd64
     permissions:
       id-token: write # for AWS OIDC authentication (restart-deployment action uses aws-actions/configure-aws-credentials)
       contents: read # to checkout repository code and local action (actions/checkout)
     needs: [generate-tag-names, build-transformer-image]
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restart Deployment
         # # This action restarts the deployment in the specified namespaces
@@ -117,19 +119,21 @@ jobs:
 
   restart-k8s-deployment-dedicated:
     name: Restart K8s Deployment
-    runs-on: [self-hosted, ubuntu-22-amd]
+    runs-on: arc-amd64
     permissions:
       id-token: write # for AWS OIDC authentication (restart-deployment action uses aws-actions/configure-aws-credentials)
       contents: read # to checkout repository code and local action (actions/checkout)
     needs: [generate-tag-names, build-transformer-image]
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Restart Deployment
         # # This action restarts the deployment in the specified namespaces

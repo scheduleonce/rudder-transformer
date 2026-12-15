@@ -4,10 +4,11 @@ import { Integration } from './routerTransform';
 import { processDestinationIntegration } from '../../../services/destination/destinationIntegration/processDestinationIntegration';
 import type { Metadata } from '../../../types/rudderEvents';
 import type { RouterTransformationRequestData } from '../../../types/destinationTransformation';
-import { AUTHENTICATION_TYPES } from './constants';
+import { ACCOUNT_DEFINITION_NAMES } from './constants';
 import type {
   Action,
   ActionConfig,
+  CustomAudienceAuthMetadata,
   CustomAudienceConnection,
   CustomAudienceConnectionDestConfig,
   CustomAudienceDestConfig,
@@ -47,6 +48,7 @@ const audienceIdFreeInsertAction: ActionConfig = {
 
 const buildDestination = (
   configOverrides: Partial<CustomAudienceDestConfig> = {},
+  deliveryAccount?: unknown,
 ): CustomAudienceDestination => ({
   ID: 'dest-1',
   Name: 'custom_audience',
@@ -58,13 +60,13 @@ const buildDestination = (
   },
   Config: {
     baseUrl: 'https://api.example.com',
-    authenticationType: AUTHENTICATION_TYPES.NO_AUTH,
     actions: { insert: baseInsertAction, delete: baseDeleteAction },
     ...configOverrides,
   },
   Enabled: true,
   WorkspaceID: 'ws-1',
   Transformations: [],
+  deliveryAccount: deliveryAccount as CustomAudienceDestination['deliveryAccount'],
 });
 
 const buildConnection = (
@@ -91,7 +93,10 @@ const buildConnectionWithoutAudienceId = (): CustomAudienceConnection => ({
   config: { destination: { isHashRequired: false } },
 });
 
-const buildMetadata = (jobId: number): Metadata =>
+const buildMetadata = (
+  jobId: number,
+  overrides: Partial<CustomAudienceAuthMetadata> = {},
+): Metadata =>
   ({
     jobId,
     workspaceId: 'ws-1',
@@ -101,6 +106,7 @@ const buildMetadata = (jobId: number): Metadata =>
     sourceCategory: 'warehouse',
     destinationType: 'CUSTOM_AUDIENCE',
     messageId: `msg-${jobId}`,
+    ...overrides,
   }) as Metadata;
 
 const buildInput = (
@@ -109,6 +115,7 @@ const buildInput = (
   identifiers: Record<string, unknown>,
   destination: CustomAudienceDestination = buildDestination(),
   connection: CustomAudienceConnection = buildConnection(),
+  metadataOverrides: Partial<CustomAudienceAuthMetadata> = {},
 ): RouterTransformationRequestData =>
   ({
     message: {
@@ -119,7 +126,7 @@ const buildInput = (
       context: {},
       recordId: String(jobId),
     },
-    metadata: buildMetadata(jobId),
+    metadata: buildMetadata(jobId, metadataOverrides),
     destination,
     connection,
   }) as unknown as RouterTransformationRequestData;
@@ -352,38 +359,152 @@ describe('CustomAudienceIntegration via processDestinationIntegration', () => {
 
   const authCases = [
     {
-      name: 'Bearer',
-      overrides: { authenticationType: AUTHENTICATION_TYPES.BEARER_TOKEN, bearerToken: 'sek-ret' },
-      expectedHeader: 'Authorization',
-      expectedValue: 'Bearer sek-ret',
+      name: 'no auth for stale inline credentials when toggle and account are absent',
+      destination: buildDestination({
+        authenticationType: 'bearerToken',
+        bearerToken: 'stale-inline-token',
+      }),
+      expectedHeaders: { 'Content-Type': 'application/json' },
     },
     {
-      name: 'API key',
-      overrides: {
-        authenticationType: AUTHENTICATION_TYPES.API_KEY,
-        apiKeyName: 'X-Custom-Key',
-        apiKeyValue: 'secret',
+      name: 'linked account secret when toggle is true',
+      destination: buildDestination(
+        { authenticationEnabled: true, rudderAccountId: 'account-1' },
+        {
+          accountDefinitionName: ACCOUNT_DEFINITION_NAMES.BEARER_TOKEN,
+          options: {},
+          secret: { bearerToken: 'account-token' },
+        },
+      ),
+      expectedHeaders: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer account-token',
       },
-      expectedHeader: 'X-Custom-Key',
-      expectedValue: 'secret',
+    },
+    {
+      name: 'linked account over stale inline credentials when toggle is absent',
+      destination: buildDestination(
+        {
+          rudderAccountId: 'account-1',
+          authenticationType: 'bearerToken',
+          bearerToken: 'stale-inline-token',
+        },
+        {
+          accountDefinitionName: ACCOUNT_DEFINITION_NAMES.API_KEY,
+          options: { apiKeyName: 'X-Account-Key' },
+          secret: { apiKeyValue: 'account-secret' },
+        },
+      ),
+      expectedHeaders: {
+        'Content-Type': 'application/json',
+        'X-Account-Key': 'account-secret',
+      },
+    },
+    {
+      name: 'no auth when toggle is false despite stored auth data',
+      destination: buildDestination(
+        {
+          authenticationEnabled: false,
+          rudderAccountId: 'account-1',
+          authenticationType: 'bearerToken',
+          bearerToken: 'stale-inline-token',
+        },
+        {
+          accountDefinitionName: ACCOUNT_DEFINITION_NAMES.BEARER_TOKEN,
+          options: {},
+          secret: { bearerToken: 'account-token' },
+        },
+      ),
+      expectedHeaders: { 'Content-Type': 'application/json' },
     },
   ];
 
-  it.each(authCases)(
-    'builds $name auth header when configured',
-    async ({ overrides, expectedHeader, expectedValue }) => {
-      const destination = buildDestination(overrides);
-      const inputs = [buildInput(1, 'insert', { email: hashedEmail('a@b.com') }, destination)];
+  it.each(authCases)('resolves $name', async ({ destination, expectedHeaders }) => {
+    const inputs = [buildInput(1, 'insert', { email: hashedEmail('a@b.com') }, destination)];
 
-      const results = await processDestinationIntegration(inputs, Integration, {});
+    const results = await processDestinationIntegration(inputs, Integration, {});
 
-      const success = results.find((r) => r.statusCode === 200);
-      const batched = success?.batchedRequest;
-      if (!batched || Array.isArray(batched)) throw new Error('expected single batchedRequest');
-      const headers = batched.headers as Record<string, string>;
-      expect(headers[expectedHeader]).toBe(expectedValue);
+    const success = results.find((r) => r.statusCode === 200);
+    const batched = success?.batchedRequest;
+    if (!batched || Array.isArray(batched)) throw new Error('expected single batchedRequest');
+    expect(batched.headers).toEqual(expectedHeaders);
+  });
+
+  const accountErrorCases = [
+    {
+      name: 'missing linked account ID',
+      destination: buildDestination({ authenticationEnabled: true }),
+      errorMatch: /rudderAccountId does not identify a linked delivery account/,
+    },
+    {
+      name: 'null account definition name',
+      destination: buildDestination(
+        { authenticationEnabled: true, rudderAccountId: 'account-1' },
+        { accountDefinitionName: null, options: {}, secret: {} },
+      ),
+      errorMatch: /missing accountDefinitionName/,
+    },
+    {
+      name: 'empty account secret',
+      destination: buildDestination(
+        { authenticationEnabled: true, rudderAccountId: 'account-1' },
+        {
+          accountDefinitionName: ACCOUNT_DEFINITION_NAMES.BEARER_TOKEN,
+          options: {},
+          secret: {},
+        },
+      ),
+      errorMatch: /missing: secret\.bearerToken/,
+    },
+  ];
+
+  it.each(accountErrorCases)(
+    'returns controlled 400 for $name',
+    async ({ destination, errorMatch }) => {
+      const results = await processDestinationIntegration(
+        [buildInput(1, 'insert', { email: hashedEmail('a@b.com') }, destination)],
+        Integration,
+        {},
+      );
+
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ statusCode: 400, batched: false });
+      expect(results[0].error).toMatch(errorMatch);
     },
   );
+
+  it('groups OAuth events by their per-event access token', async () => {
+    const destination = buildDestination(
+      { authenticationEnabled: true, rudderAccountId: 'account-1' },
+      {
+        accountDefinitionName: ACCOUNT_DEFINITION_NAMES.CLIENT_CREDENTIALS,
+        options: {},
+        secret: {},
+      },
+    );
+    const inputs = [
+      buildInput(1, 'insert', { email: hashedEmail('a@b.com') }, destination, buildConnection(), {
+        secret: { accessToken: 'oauth-token-a' },
+      }),
+      buildInput(2, 'insert', { email: hashedEmail('c@d.com') }, destination, buildConnection(), {
+        secret: { accessToken: 'oauth-token-b' },
+      }),
+    ];
+
+    const results = await processDestinationIntegration(inputs, Integration, {});
+    const successes = results.filter((result) => result.statusCode === 200);
+
+    expect(successes).toHaveLength(2);
+    expect(
+      successes
+        .map((result) => {
+          const request = result.batchedRequest;
+          if (!request || Array.isArray(request)) throw new Error('expected single batchedRequest');
+          return request.headers?.Authorization;
+        })
+        .sort(),
+    ).toEqual(['Bearer oauth-token-a', 'Bearer oauth-token-b']);
+  });
 
   it('throws when requestBody template fails at runtime', async () => {
     const destination = buildDestination({

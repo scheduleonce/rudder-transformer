@@ -1,7 +1,8 @@
-import { Destination } from '../../../../../src/types';
+import { BatchedRequestBody, Destination } from '../../../../../src/types';
 import { RouterTestData } from '../../../testTypes';
 import { secret2 } from '../maskedSecrets';
 import { defaultMockFns } from '../mocs';
+import { getFormData } from '../../../../../src/adapters/network';
 
 const destination: Destination = {
   ID: '123',
@@ -21,6 +22,9 @@ const destination: Destination = {
   WorkspaceID: '123',
   Transformations: [],
 };
+
+// INT-6922 owns the shared GZIP body type; keep these expectations typed locally until it lands.
+type AmGzipBody = BatchedRequestBody & { GZIP: { payload: string } };
 
 export const data: RouterTestData[] = [
   {
@@ -165,45 +169,48 @@ export const data: RouterTestData[] = [
                   headers: { 'Content-Type': 'application/json' },
                   params: {},
                   body: {
-                    JSON: {
-                      api_key: secret2,
-                      events: [
-                        {
-                          os_name: 'Chrome',
-                          os_version: '77.0.3865.90',
-                          device_model: 'Mac',
-                          library: 'rudderstack',
-                          platform: 'Web',
-                          device_id: '123456',
-                          app_name: 'RudderLabs JavaScript SDK',
-                          app_version: '1.0.0',
-                          language: 'en-US',
-                          session_id: -1,
-                          insert_id: '84e26acc-56a5-4835-8233-591137fca468',
-                          city: 'kolkata',
-                          country: 'India',
-                          user_properties: {
-                            initial_referrer: 'https://docs.rudderstack.com',
-                            initial_referring_domain: 'docs.rudderstack.com',
-                            anonymousId: '123456',
-                            email: 'test@rudderstack.com',
-                            postalCode: 712136,
-                            state: 'WB',
-                            street: '',
-                            ip: '0.0.0.0',
-                            age: 26,
-                          },
-                          event_type: '$identify',
-                          time: 1571043797562,
-                          user_id: '123456',
-                          ip: '0.0.0.0',
-                        },
-                      ],
-                      options: { min_id_length: 1 },
-                    },
+                    JSON: {},
                     XML: {},
                     JSON_ARRAY: {},
                     FORM: {},
+                    GZIP: {
+                      payload: JSON.stringify({
+                        api_key: secret2,
+                        events: [
+                          {
+                            os_name: 'Chrome',
+                            os_version: '77.0.3865.90',
+                            device_model: 'Mac',
+                            platform: 'Web',
+                            device_id: '123456',
+                            app_name: 'RudderLabs JavaScript SDK',
+                            app_version: '1.0.0',
+                            language: 'en-US',
+                            insert_id: '84e26acc-56a5-4835-8233-591137fca468',
+                            user_properties: {
+                              initial_referrer: 'https://docs.rudderstack.com',
+                              initial_referring_domain: 'docs.rudderstack.com',
+                              anonymousId: '123456',
+                              email: 'test@rudderstack.com',
+                              postalCode: 712136,
+                              state: 'WB',
+                              street: '',
+                              ip: '0.0.0.0',
+                              age: 26,
+                            },
+                            event_type: '$identify',
+                            time: 1571043797562,
+                            user_id: '123456',
+                            session_id: -1,
+                            country: 'India',
+                            city: 'kolkata',
+                            ip: '0.0.0.0',
+                            library: 'rudderstack',
+                          },
+                        ],
+                        options: { min_id_length: 1 },
+                      }),
+                    },
                   },
                   files: {},
                   userId: '123456',
@@ -225,49 +232,52 @@ export const data: RouterTestData[] = [
                   headers: { 'Content-Type': 'application/json' },
                   params: {},
                   body: {
-                    JSON: {
-                      api_key: secret2,
-                      events: [
-                        {
-                          os_name: 'Chrome',
-                          os_version: '77.0.3865.90',
-                          device_model: 'Mac',
-                          library: 'rudderstack',
-                          platform: 'Web',
-                          device_id: '00000000000000000000000000',
-                          app_name: 'RudderLabs JavaScript SDK',
-                          app_version: '1.0.0',
-                          language: 'en-US',
-                          event_type: 'Viewed ApplicationLoaded Page',
-                          event_properties: {
-                            path: '/destinations/amplitude',
-                            referrer: '',
-                            search: '',
-                            title: '',
-                            url: 'https://docs.rudderstack.com/destinations/amplitude',
-                            category: 'destination',
-                            initial_referrer: 'https://docs.rudderstack.com',
-                            initial_referring_domain: 'docs.rudderstack.com',
-                            name: 'ApplicationLoaded',
-                          },
-                          session_id: -1,
-                          insert_id: '5e10d13a-bf9a-44bf-b884-43a9e591ea71',
-                          ip: '1.1.1.1',
-                          user_properties: {
-                            initial_referrer: 'https://docs.rudderstack.com',
-                            initial_referring_domain: 'docs.rudderstack.com',
-                            email: 'test@rudderstack.com',
-                            anonymousId: '12345',
-                          },
-                          user_id: '12345',
-                          time: 1571051718299,
-                        },
-                      ],
-                      options: { min_id_length: 1 },
-                    },
+                    JSON: {},
                     XML: {},
                     JSON_ARRAY: {},
                     FORM: {},
+                    GZIP: {
+                      payload: JSON.stringify({
+                        api_key: secret2,
+                        events: [
+                          {
+                            os_name: 'Chrome',
+                            os_version: '77.0.3865.90',
+                            device_model: 'Mac',
+                            platform: 'Web',
+                            device_id: '00000000000000000000000000',
+                            app_name: 'RudderLabs JavaScript SDK',
+                            app_version: '1.0.0',
+                            language: 'en-US',
+                            event_type: 'Viewed ApplicationLoaded Page',
+                            event_properties: {
+                              path: '/destinations/amplitude',
+                              referrer: '',
+                              search: '',
+                              title: '',
+                              url: 'https://docs.rudderstack.com/destinations/amplitude',
+                              category: 'destination',
+                              initial_referrer: 'https://docs.rudderstack.com',
+                              initial_referring_domain: 'docs.rudderstack.com',
+                              name: 'ApplicationLoaded',
+                            },
+                            insert_id: '5e10d13a-bf9a-44bf-b884-43a9e591ea71',
+                            ip: '1.1.1.1',
+                            user_properties: {
+                              initial_referrer: 'https://docs.rudderstack.com',
+                              initial_referring_domain: 'docs.rudderstack.com',
+                              email: 'test@rudderstack.com',
+                              anonymousId: '12345',
+                            },
+                            user_id: '12345',
+                            time: 1571051718299,
+                            session_id: -1,
+                            library: 'rudderstack',
+                          },
+                        ],
+                        options: { min_id_length: 1 },
+                      }),
+                    },
                   },
                   files: {},
                   userId: '00000000000000000000000000',
@@ -506,58 +516,59 @@ export const data: RouterTestData[] = [
               batchedRequest: {
                 body: {
                   FORM: {},
-                  JSON: {
-                    api_key: 'am2',
-                    events: [
-                      {
-                        device_id: '123456',
-                        event_type: '$identify',
-                        library: 'rudderstack',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 0,
-                        user_id: '123456',
-                        user_properties: {
-                          anonymousId: '123456',
-                          email: 'test@rudderstack.com',
-                          trait1: 'value1',
-                        },
-                      },
-                      {
-                        device_id: '123456',
-                        event_type: '$identify',
-                        library: 'rudderstack',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 0,
-                        user_id: '123456',
-                        user_properties: {
-                          anonymousId: '123456',
-                          email: 'test@rudderstack.com',
-                          trait3: 'value3',
-                        },
-                      },
-                      {
-                        device_id: '123456',
-                        event_type: '$identify',
-                        library: 'rudderstack',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 0,
-                        user_id: '123456',
-                        user_properties: {
-                          anonymousId: '123456',
-                          email: 'test@rudderstack.com',
-                          trait4: 'value4',
-                        },
-                      },
-                    ],
-                    options: {
-                      min_id_length: 1,
-                    },
-                  },
+                  JSON: {},
                   JSON_ARRAY: {},
                   XML: {},
+                  GZIP: {
+                    payload: JSON.stringify({
+                      api_key: 'am2',
+                      events: [
+                        {
+                          platform: 'Web',
+                          device_id: '123456',
+                          user_properties: {
+                            anonymousId: '123456',
+                            email: 'test@rudderstack.com',
+                            trait1: 'value1',
+                          },
+                          event_type: '$identify',
+                          time: 0,
+                          user_id: '123456',
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                        {
+                          platform: 'Web',
+                          device_id: '123456',
+                          user_properties: {
+                            anonymousId: '123456',
+                            email: 'test@rudderstack.com',
+                            trait3: 'value3',
+                          },
+                          event_type: '$identify',
+                          time: 0,
+                          user_id: '123456',
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                        {
+                          platform: 'Web',
+                          device_id: '123456',
+                          user_properties: {
+                            anonymousId: '123456',
+                            email: 'test@rudderstack.com',
+                            trait4: 'value4',
+                          },
+                          event_type: '$identify',
+                          time: 0,
+                          user_id: '123456',
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                      ],
+                      options: { min_id_length: 1 },
+                    }),
+                  },
                 },
                 endpoint: 'https://api2.amplitude.com/batch',
                 endpointPath: 'batch',
@@ -611,30 +622,31 @@ export const data: RouterTestData[] = [
                 {
                   body: {
                     FORM: {},
-                    JSON: {
-                      api_key: 'am2',
-                      events: [
-                        {
-                          device_id: '123',
-                          event_type: '$identify',
-                          library: 'rudderstack',
-                          platform: 'Web',
-                          session_id: -1,
-                          time: 0,
-                          user_id: '123',
-                          user_properties: {
-                            anonymousId: '123',
-                            email: 'test@rudderstack.com',
-                            trait2: 'value2',
-                          },
-                        },
-                      ],
-                      options: {
-                        min_id_length: 1,
-                      },
-                    },
+                    JSON: {},
                     JSON_ARRAY: {},
                     XML: {},
+                    GZIP: {
+                      payload: JSON.stringify({
+                        api_key: 'am2',
+                        events: [
+                          {
+                            platform: 'Web',
+                            device_id: '123',
+                            user_properties: {
+                              anonymousId: '123',
+                              email: 'test@rudderstack.com',
+                              trait2: 'value2',
+                            },
+                            event_type: '$identify',
+                            time: 0,
+                            user_id: '123',
+                            session_id: -1,
+                            library: 'rudderstack',
+                          },
+                        ],
+                        options: { min_id_length: 1 },
+                      }),
+                    },
                   },
                   endpoint: 'https://api2.amplitude.com/2/httpapi',
                   endpointPath: '2/httpapi',
@@ -680,44 +692,45 @@ export const data: RouterTestData[] = [
               batchedRequest: {
                 body: {
                   FORM: {},
-                  JSON: {
-                    api_key: 'am2',
-                    events: [
-                      {
-                        device_id: '123456',
-                        event_type: '$identify',
-                        library: 'rudderstack',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 0,
-                        user_id: '123456',
-                        user_properties: {
-                          anonymousId: '123456',
-                          email: 'test@rudderstack.com',
-                          trait5: 'value5',
-                        },
-                      },
-                      {
-                        device_id: '123456',
-                        event_type: '$identify',
-                        library: 'rudderstack',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 0,
-                        user_id: '123456',
-                        user_properties: {
-                          anonymousId: '123456',
-                          email: 'test@rudderstack.com',
-                          trait7: 'value7',
-                        },
-                      },
-                    ],
-                    options: {
-                      min_id_length: 1,
-                    },
-                  },
+                  JSON: {},
                   JSON_ARRAY: {},
                   XML: {},
+                  GZIP: {
+                    payload: JSON.stringify({
+                      api_key: 'am2',
+                      events: [
+                        {
+                          platform: 'Web',
+                          device_id: '123456',
+                          user_properties: {
+                            anonymousId: '123456',
+                            email: 'test@rudderstack.com',
+                            trait5: 'value5',
+                          },
+                          event_type: '$identify',
+                          time: 0,
+                          user_id: '123456',
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                        {
+                          platform: 'Web',
+                          device_id: '123456',
+                          user_properties: {
+                            anonymousId: '123456',
+                            email: 'test@rudderstack.com',
+                            trait7: 'value7',
+                          },
+                          event_type: '$identify',
+                          time: 0,
+                          user_id: '123456',
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                      ],
+                      options: { min_id_length: 1 },
+                    }),
+                  },
                 },
                 endpoint: 'https://api2.amplitude.com/batch',
                 endpointPath: 'batch',
@@ -803,20 +816,23 @@ export const data: RouterTestData[] = [
               batchedRequest: [
                 {
                   body: {
-                    FORM: {
-                      api_key: 'am2',
-                      mapping: [
-                        '{"user_id":"sampleusrRudder3","user_properties":{"initial_referrer":"https://docs.rudderstack.com","initial_referring_domain":"docs.rudderstack.com","utm_source":"google","utm_medium":"medium","utm_term":"keyword","utm_content":"some content","utm_name":"some campaign","utm_test":"other value"}}',
-                      ],
-                    },
+                    FORM: {},
                     JSON: {},
                     JSON_ARRAY: {},
                     XML: {},
+                    GZIP: {
+                      payload: getFormData({
+                        api_key: 'am2',
+                        mapping: [
+                          '{"user_id":"sampleusrRudder3","user_properties":{"initial_referrer":"https://docs.rudderstack.com","initial_referring_domain":"docs.rudderstack.com","utm_source":"google","utm_medium":"medium","utm_term":"keyword","utm_content":"some content","utm_name":"some campaign","utm_test":"other value"}}',
+                        ],
+                      }).toString(),
+                    },
                   },
                   endpoint: 'https://api2.amplitude.com/usermap',
                   endpointPath: 'usermap',
                   files: {},
-                  headers: {},
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                   method: 'POST',
                   params: {},
                   type: 'REST',
@@ -1215,30 +1231,27 @@ export const data: RouterTestData[] = [
                 {
                   body: {
                     FORM: {},
-                    JSON: {
-                      api_key: 'secret2',
-                      events: [
-                        {
-                          event_type: '$identify',
-                          groups: {
-                            Company: 'ABC',
-                          },
-                          library: 'rudderstack',
-                          platform: 'Web',
-                          session_id: -1,
-                          time: 0,
-                          user_id: '12345',
-                          user_properties: {
-                            Company: 'ABC',
-                          },
-                        },
-                      ],
-                      options: {
-                        min_id_length: 1,
-                      },
-                    },
+                    JSON: {},
                     JSON_ARRAY: {},
                     XML: {},
+                    GZIP: {
+                      payload: JSON.stringify({
+                        api_key: 'secret2',
+                        events: [
+                          {
+                            platform: 'Web',
+                            user_properties: { Company: 'ABC' },
+                            event_type: '$identify',
+                            groups: { Company: 'ABC' },
+                            time: 0,
+                            user_id: '12345',
+                            session_id: -1,
+                            library: 'rudderstack',
+                          },
+                        ],
+                        options: { min_id_length: 1 },
+                      }),
+                    },
                   },
                   endpoint: 'https://api2.amplitude.com/2/httpapi',
                   endpointPath: '2/httpapi',
@@ -1253,18 +1266,21 @@ export const data: RouterTestData[] = [
                 },
                 {
                   body: {
-                    FORM: {
-                      api_key: 'secret2',
-                      identification: ['{"group_type":"Company","group_value":"ABC"}'],
-                    },
+                    FORM: {},
                     JSON: {},
                     JSON_ARRAY: {},
                     XML: {},
+                    GZIP: {
+                      payload: getFormData({
+                        api_key: 'secret2',
+                        identification: ['{"group_type":"Company","group_value":"ABC"}'],
+                      }).toString(),
+                    },
                   },
                   endpoint: 'https://api2.amplitude.com/groupidentify',
                   endpointPath: 'groupidentify',
                   files: {},
-                  headers: {},
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                   method: 'POST',
                   params: {},
                   type: 'REST',
@@ -1292,83 +1308,78 @@ export const data: RouterTestData[] = [
               batchedRequest: {
                 body: {
                   FORM: {},
-                  JSON: {
-                    api_key: 'secret2',
-                    events: [
-                      {
-                        event_properties: {
-                          affiliation: 'Google Store',
-                          checkout_id: 'fksdjfsdjfisjf9sdfjsd9f',
-                          coupon: 'hasbros',
-                          currency: 'USD',
-                          discount: 2.5,
-                          order_id: '50314b8e9bcf000000000000',
-                          shipping: 3,
-                          subtotal: 22.5,
-                          tax: 2,
-                          total: 27.5,
-                        },
-                        event_type: 'Order Completed',
-                        insert_id: '7208bbb6-2c4e-45bb-bf5b-ad426f3593e9',
-                        library: 'rudderstack',
-                        price: 25,
-                        quantity: 2,
-                        revenue: 48,
-                        revenueType: 'Purchased',
-                        session_id: -1,
-                        time: 1597383030118,
-                        user_id: '12345',
-                        user_properties: {
-                          anonymousId: '50be5c78-6c3f-4b60-be84-97805a316fb1',
-                        },
-                      },
-                      {
-                        event_properties: {
-                          category: 'Games',
-                          image_url: 'https:///www.example.com/product/path.jpg',
-                          name: 'Monopoly: 3rd Edition',
-                          price: 19,
-                          product_id: '507f1f77bcf86cd799439011',
-                          quantity: 1,
-                          sku: '45790-32',
-                          url: 'https://www.example.com/product/path',
-                        },
-                        event_type: 'Product Purchased',
-                        insert_id: '7208bbb6-2c4e-45bb-bf5b-ad426f3593e9-1',
-                        library: 'rudderstack',
-                        session_id: -1,
-                        time: 1597383030118,
-                        user_id: '12345',
-                        user_properties: {
-                          anonymousId: '50be5c78-6c3f-4b60-be84-97805a316fb1',
-                        },
-                      },
-                      {
-                        event_properties: {
-                          category: 'Games',
-                          name: 'Uno Card Game',
-                          price: 3,
-                          product_id: '505bd76785ebb509fc183733',
-                          quantity: 2,
-                          sku: '46493-32',
-                        },
-                        event_type: 'Product Purchased',
-                        insert_id: '7208bbb6-2c4e-45bb-bf5b-ad426f3593e9-2',
-                        library: 'rudderstack',
-                        session_id: -1,
-                        time: 1597383030118,
-                        user_id: '12345',
-                        user_properties: {
-                          anonymousId: '50be5c78-6c3f-4b60-be84-97805a316fb1',
-                        },
-                      },
-                    ],
-                    options: {
-                      min_id_length: 1,
-                    },
-                  },
+                  JSON: {},
                   JSON_ARRAY: {},
                   XML: {},
+                  GZIP: {
+                    payload: JSON.stringify({
+                      api_key: 'secret2',
+                      events: [
+                        {
+                          insert_id: '7208bbb6-2c4e-45bb-bf5b-ad426f3593e9',
+                          user_properties: { anonymousId: '50be5c78-6c3f-4b60-be84-97805a316fb1' },
+                          event_properties: {
+                            tax: 2,
+                            total: 27.5,
+                            coupon: 'hasbros',
+                            currency: 'USD',
+                            discount: 2.5,
+                            order_id: '50314b8e9bcf000000000000',
+                            shipping: 3,
+                            subtotal: 22.5,
+                            affiliation: 'Google Store',
+                            checkout_id: 'fksdjfsdjfisjf9sdfjsd9f',
+                          },
+                          event_type: 'Order Completed',
+                          user_id: '12345',
+                          revenueType: 'Purchased',
+                          price: 25,
+                          quantity: 2,
+                          revenue: 48,
+                          time: 1597383030118,
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                        {
+                          event_type: 'Product Purchased',
+                          insert_id: '7208bbb6-2c4e-45bb-bf5b-ad426f3593e9-1',
+                          user_properties: { anonymousId: '50be5c78-6c3f-4b60-be84-97805a316fb1' },
+                          event_properties: {
+                            sku: '45790-32',
+                            url: 'https://www.example.com/product/path',
+                            name: 'Monopoly: 3rd Edition',
+                            price: 19,
+                            category: 'Games',
+                            quantity: 1,
+                            image_url: 'https:///www.example.com/product/path.jpg',
+                            product_id: '507f1f77bcf86cd799439011',
+                          },
+                          user_id: '12345',
+                          time: 1597383030118,
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                        {
+                          event_type: 'Product Purchased',
+                          insert_id: '7208bbb6-2c4e-45bb-bf5b-ad426f3593e9-2',
+                          user_properties: { anonymousId: '50be5c78-6c3f-4b60-be84-97805a316fb1' },
+                          event_properties: {
+                            sku: '46493-32',
+                            name: 'Uno Card Game',
+                            price: 3,
+                            category: 'Games',
+                            quantity: 2,
+                            product_id: '505bd76785ebb509fc183733',
+                          },
+                          user_id: '12345',
+                          time: 1597383030118,
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                      ],
+                      options: { min_id_length: 1 },
+                    }),
+                  },
                 },
                 endpoint: 'https://api2.amplitude.com/batch',
                 endpointPath: 'batch',
@@ -1402,78 +1413,76 @@ export const data: RouterTestData[] = [
               batchedRequest: {
                 body: {
                   FORM: {},
-                  JSON: {
-                    api_key: 'secret2',
-                    events: [
-                      {
-                        device_id: '12345',
-                        event_type: '$identify',
-                        library: 'rudderstack',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 0,
-                        user_id: '12345',
-                        user_properties: {
-                          anonymousId: '12345',
-                          email: 'test@rudderstack.com',
-                          trait1: 'value1',
-                        },
-                      },
-                      {
-                        device_id: 'anon-id-new',
-                        event_properties: {
-                          name: 'Screen View',
-                          prop1: '5',
-                        },
-                        event_type: 'Viewed Screen View Screen',
-                        ip: '14.5.67.21',
-                        library: 'rudderstack',
-                        session_id: -1,
-                        time: 1580602989544,
-                        user_id: '12345',
-                        user_properties: {},
-                      },
-                      {
-                        app_name: 'RudderLabs JavaScript SDK',
-                        app_version: '1.0.0',
-                        device_id: '00000000000000000000000000',
-                        device_model: 'Mac',
-                        event_properties: {
-                          category: 'destination',
-                          initial_referrer: 'https://docs.rudderstack.com',
-                          initial_referring_domain: 'docs.rudderstack.com',
-                          name: 'ApplicationLoaded',
-                          path: '/destinations/amplitude',
-                          referrer: '',
-                          search: '',
-                          title: '',
-                          url: 'https://docs.rudderstack.com/destinations/amplitude',
-                        },
-                        event_type: 'Viewed ApplicationLoaded Page',
-                        insert_id: '5e10d13a-bf9a-44bf-b884-43a9e591ea71',
-                        ip: '1.1.1.1',
-                        language: 'en-US',
-                        library: 'rudderstack',
-                        os_name: 'Chrome',
-                        os_version: '77.0.3865.90',
-                        platform: 'Web',
-                        session_id: -1,
-                        time: 1571051718299,
-                        user_id: '12345',
-                        user_properties: {
-                          anonymousId: '12345',
-                          email: 'test@rudderstack.com',
-                          initial_referrer: 'https://docs.rudderstack.com',
-                          initial_referring_domain: 'docs.rudderstack.com',
-                        },
-                      },
-                    ],
-                    options: {
-                      min_id_length: 1,
-                    },
-                  },
+                  JSON: {},
                   JSON_ARRAY: {},
                   XML: {},
+                  GZIP: {
+                    payload: JSON.stringify({
+                      api_key: 'secret2',
+                      events: [
+                        {
+                          platform: 'Web',
+                          device_id: '12345',
+                          user_properties: {
+                            anonymousId: '12345',
+                            email: 'test@rudderstack.com',
+                            trait1: 'value1',
+                          },
+                          event_type: '$identify',
+                          time: 0,
+                          user_id: '12345',
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                        {
+                          device_id: 'anon-id-new',
+                          event_properties: { prop1: '5', name: 'Screen View' },
+                          user_properties: {},
+                          event_type: 'Viewed Screen View Screen',
+                          user_id: '12345',
+                          time: 1580602989544,
+                          session_id: -1,
+                          ip: '14.5.67.21',
+                          library: 'rudderstack',
+                        },
+                        {
+                          os_name: 'Chrome',
+                          os_version: '77.0.3865.90',
+                          device_model: 'Mac',
+                          platform: 'Web',
+                          device_id: '00000000000000000000000000',
+                          app_name: 'RudderLabs JavaScript SDK',
+                          app_version: '1.0.0',
+                          language: 'en-US',
+                          event_type: 'Viewed ApplicationLoaded Page',
+                          event_properties: {
+                            path: '/destinations/amplitude',
+                            referrer: '',
+                            search: '',
+                            title: '',
+                            url: 'https://docs.rudderstack.com/destinations/amplitude',
+                            category: 'destination',
+                            initial_referrer: 'https://docs.rudderstack.com',
+                            initial_referring_domain: 'docs.rudderstack.com',
+                            name: 'ApplicationLoaded',
+                          },
+                          insert_id: '5e10d13a-bf9a-44bf-b884-43a9e591ea71',
+                          ip: '1.1.1.1',
+                          user_properties: {
+                            initial_referrer: 'https://docs.rudderstack.com',
+                            initial_referring_domain: 'docs.rudderstack.com',
+                            email: 'test@rudderstack.com',
+                            anonymousId: '12345',
+                          },
+                          user_id: '12345',
+                          time: 1571051718299,
+                          session_id: -1,
+                          library: 'rudderstack',
+                        },
+                      ],
+                      options: { min_id_length: 1 },
+                    }),
+                  },
                 },
                 endpoint: 'https://api2.amplitude.com/batch',
                 endpointPath: 'batch',
@@ -1516,20 +1525,23 @@ export const data: RouterTestData[] = [
               batchedRequest: [
                 {
                   body: {
-                    FORM: {
-                      api_key: 'secret2',
-                      mapping: [
-                        '{"user_id":"sampleusrRudder3","user_properties":{"initial_referrer":"https://docs.rudderstack.com","initial_referring_domain":"docs.rudderstack.com","utm_source":"google","utm_medium":"medium","utm_term":"keyword","utm_content":"some content","utm_name":"some campaign","utm_test":"other value"}}',
-                      ],
-                    },
+                    FORM: {},
                     JSON: {},
                     JSON_ARRAY: {},
                     XML: {},
+                    GZIP: {
+                      payload: getFormData({
+                        api_key: 'secret2',
+                        mapping: [
+                          '{"user_id":"sampleusrRudder3","user_properties":{"initial_referrer":"https://docs.rudderstack.com","initial_referring_domain":"docs.rudderstack.com","utm_source":"google","utm_medium":"medium","utm_term":"keyword","utm_content":"some content","utm_name":"some campaign","utm_test":"other value"}}',
+                        ],
+                      }).toString(),
+                    },
                   },
                   endpoint: 'https://api2.amplitude.com/usermap',
                   endpointPath: 'usermap',
                   files: {},
-                  headers: {},
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                   method: 'POST',
                   params: {},
                   type: 'REST',
@@ -1559,5 +1571,299 @@ export const data: RouterTestData[] = [
     },
     mockFns: defaultMockFns,
     id: '',
+  },
+  // Use distinct credentials so the secret-path generator can trace them in GZIP.payload.
+  {
+    name: 'am',
+    id: 'am-gzip-httpapi',
+    description: 'HTTP API gzip',
+    scenario: 'A single track event goes to the HTTP API',
+    successCriteria: 'The HTTP API request body is serialized as GZIP',
+    feature: 'router',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        method: 'POST',
+        body: {
+          destType: 'am',
+          input: [
+            {
+              message: {
+                type: 'track',
+                event: 'Purchase',
+                userId: 'fixture-user-12345',
+                anonymousId: 'fixture-device-12345',
+                timestamp: '2026-09-02T17:51:13.000Z',
+              },
+              metadata: {
+                jobId: 101,
+                userId: 'fixture-user-12345',
+                workspaceId: 'am-gzip-fixture',
+              },
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-1' } },
+            },
+          ],
+        },
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: {
+          output: [
+            {
+              batchedRequest: [
+                {
+                  version: '1',
+                  type: 'REST',
+                  method: 'POST',
+                  endpoint: 'https://api2.amplitude.com/2/httpapi',
+                  endpointPath: '2/httpapi',
+                  headers: { 'Content-Type': 'application/json' },
+                  params: {},
+                  body: {
+                    JSON: {},
+                    JSON_ARRAY: {},
+                    XML: {},
+                    FORM: {},
+                    GZIP: {
+                      payload: JSON.stringify({
+                        api_key: 'am-gzip-private-api-key-1',
+                        events: [
+                          {
+                            device_id: 'fixture-device-12345',
+                            user_properties: {},
+                            event_type: 'Purchase',
+                            user_id: 'fixture-user-12345',
+                            time: 1788371473000,
+                            session_id: -1,
+                            library: 'rudderstack',
+                          },
+                        ],
+                        options: { min_id_length: 1 },
+                      }),
+                    },
+                  } as AmGzipBody,
+                  files: {},
+                  userId: 'fixture-device-12345',
+                },
+              ],
+              metadata: [
+                { jobId: 101, userId: 'fixture-user-12345', workspaceId: 'am-gzip-fixture' },
+              ],
+              batched: false,
+              statusCode: 200,
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-1' } },
+            },
+          ],
+        },
+      },
+    },
+  },
+  {
+    name: 'am',
+    id: 'am-gzip-mixed',
+    description: 'Gzip batch, group HTTP API, group FORM and usermap requests',
+    scenario: 'A group, two same-user tracks and an alias go to every gzip endpoint',
+    successCriteria: 'Every request body is serialized as GZIP',
+    feature: 'router',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        method: 'POST',
+        body: {
+          destType: 'am',
+          input: [
+            {
+              message: {
+                type: 'group',
+                userId: 'fixture-user-12345',
+                integrations: {
+                  Amplitude: { groups: { group_type: 'company', group_value: 'acme' } },
+                },
+              },
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-2' } },
+              metadata: {
+                jobId: 201,
+                userId: 'fixture-user-12345',
+                workspaceId: 'am-gzip-fixture',
+              },
+            },
+            ...[202, 203].map((jobId) => ({
+              message: {
+                type: 'track' as const,
+                event: `Purchase ${jobId}`,
+                userId: 'fixture-user-12345',
+              },
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-2' } },
+              metadata: { jobId, userId: 'fixture-user-12345', workspaceId: 'am-gzip-fixture' },
+            })),
+            {
+              message: {
+                type: 'alias' as const,
+                userId: 'fixture-user-12345',
+                previousId: 'old-user-12345',
+              },
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-2' } },
+              metadata: {
+                jobId: 204,
+                userId: 'fixture-user-12345',
+                workspaceId: 'am-gzip-fixture',
+              },
+            },
+          ],
+        },
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: {
+          output: [
+            {
+              batched: false,
+              batchedRequest: [
+                {
+                  version: '1',
+                  type: 'REST',
+                  method: 'POST',
+                  endpoint: 'https://api2.amplitude.com/2/httpapi',
+                  endpointPath: '2/httpapi',
+                  headers: { 'Content-Type': 'application/json' },
+                  params: {},
+                  files: {},
+                  body: {
+                    JSON: {},
+                    FORM: {},
+                    JSON_ARRAY: {},
+                    XML: {},
+                    GZIP: {
+                      payload: JSON.stringify({
+                        api_key: 'am-gzip-private-api-key-2',
+                        events: [
+                          {
+                            user_properties: { company: 'acme' },
+                            event_type: '$identify',
+                            groups: { company: 'acme' },
+                            time: 0,
+                            user_id: 'fixture-user-12345',
+                            session_id: -1,
+                            library: 'rudderstack',
+                          },
+                        ],
+                        options: { min_id_length: 1 },
+                      }),
+                    },
+                  },
+                },
+                {
+                  version: '1',
+                  type: 'REST',
+                  method: 'POST',
+                  endpoint: 'https://api2.amplitude.com/groupidentify',
+                  endpointPath: 'groupidentify',
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                  params: {},
+                  files: {},
+                  body: {
+                    JSON: {},
+                    FORM: {},
+                    JSON_ARRAY: {},
+                    XML: {},
+                    GZIP: {
+                      payload: getFormData({
+                        api_key: 'am-gzip-private-api-key-2',
+                        identification: ['{"group_type":"company","group_value":"acme"}'],
+                      }).toString(),
+                    },
+                  } as AmGzipBody,
+                },
+              ],
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-2' } },
+              metadata: [
+                { jobId: 201, userId: 'fixture-user-12345', workspaceId: 'am-gzip-fixture' },
+              ],
+              statusCode: 200,
+            },
+            {
+              batched: true,
+              batchedRequest: {
+                version: '1',
+                type: 'REST',
+                method: 'POST',
+                endpoint: 'https://api2.amplitude.com/batch',
+                endpointPath: 'batch',
+                headers: { 'Content-Type': 'application/json' },
+                params: {},
+                files: {},
+                body: {
+                  JSON: {},
+                  FORM: {},
+                  JSON_ARRAY: {},
+                  XML: {},
+                  GZIP: {
+                    payload: JSON.stringify({
+                      api_key: 'am-gzip-private-api-key-2',
+                      events: [202, 203].map((jobId) => ({
+                        user_properties: {},
+                        event_type: `Purchase ${jobId}`,
+                        user_id: 'fixture-user-12345',
+                        time: 0,
+                        session_id: -1,
+                        library: 'rudderstack',
+                      })),
+                      options: { min_id_length: 1 },
+                    }),
+                  },
+                } as AmGzipBody,
+              },
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-2' } },
+              metadata: [202, 203].map((jobId) => ({
+                jobId,
+                userId: 'fixture-user-12345',
+                workspaceId: 'am-gzip-fixture',
+              })),
+              statusCode: 200,
+            },
+            {
+              batched: false,
+              batchedRequest: [
+                {
+                  version: '1',
+                  type: 'REST',
+                  method: 'POST',
+                  endpoint: 'https://api2.amplitude.com/usermap',
+                  endpointPath: 'usermap',
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                  params: {},
+                  files: {},
+                  body: {
+                    JSON: {},
+                    FORM: {},
+                    JSON_ARRAY: {},
+                    XML: {},
+                    GZIP: {
+                      payload: getFormData({
+                        api_key: 'am-gzip-private-api-key-2',
+                        mapping: [
+                          '{"global_user_id":"fixture-user-12345","user_id":"old-user-12345","user_properties":{}}',
+                        ],
+                      }).toString(),
+                    },
+                  } as AmGzipBody,
+                },
+              ],
+              destination: { ...destination, Config: { apiKey: 'am-gzip-private-api-key-2' } },
+              metadata: [
+                { jobId: 204, userId: 'fixture-user-12345', workspaceId: 'am-gzip-fixture' },
+              ],
+              statusCode: 200,
+            },
+          ],
+        },
+      },
+    },
   },
 ];

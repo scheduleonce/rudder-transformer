@@ -17,7 +17,6 @@ const {
   batchMultiplexedEvents,
   getSuccessRespEvents,
   defaultBatchRequestConfig,
-  IsGzipSupported,
   isObject,
   isDefinedAndNotNull,
   removeUndefinedValues,
@@ -39,6 +38,9 @@ const {
 } = require('./config');
 const { CommonUtils } = require('../../../util/common');
 const stats = require('../../../util/stats');
+
+// Matched against the request URL, the same way groupEventsByEndpoint groups events.
+const GZIP_ENDPOINTS = ['import', 'engage', 'groups'];
 
 const mPIdentifyConfigJson = mappingConfig[ConfigCategory.IDENTIFY.name];
 const mPProfileAndroidConfigJson = mappingConfig[ConfigCategory.PROFILE_ANDROID.name];
@@ -296,7 +298,7 @@ const groupEventsByEndpoint = (events) => {
   };
 };
 
-const generateBatchedPayloadForArray = (events, reqMetadata) => {
+const generateBatchedPayloadForArray = (events) => {
   const { batchedRequest } = defaultBatchRequestConfig();
   const firstEvent = events[0];
   batchedRequest.endpoint = firstEvent.endpoint;
@@ -306,8 +308,7 @@ const generateBatchedPayloadForArray = (events, reqMetadata) => {
 
   const batchResponseList = events.flatMap((event) => JSON.parse(event.body.JSON_ARRAY.batch));
 
-  if (IsGzipSupported(reqMetadata) && firstEvent.endpoint.includes('import')) {
-    // Gzipping the payload for /import endpoint
+  if (GZIP_ENDPOINTS.some((key) => firstEvent.endpoint.includes(key))) {
     batchedRequest.body.GZIP = { payload: JSON.stringify(batchResponseList) };
   } else {
     batchedRequest.body.JSON_ARRAY = { batch: JSON.stringify(batchResponseList) };
@@ -316,10 +317,10 @@ const generateBatchedPayloadForArray = (events, reqMetadata) => {
   return batchedRequest;
 };
 
-const batchEvents = (successRespList, maxBatchSize, reqMetadata) => {
+const batchEvents = (successRespList, maxBatchSize) => {
   const batchedEvents = batchMultiplexedEvents(successRespList, maxBatchSize);
   return batchedEvents.map((batch) => {
-    const batchedRequest = generateBatchedPayloadForArray(batch.events, reqMetadata);
+    const batchedRequest = generateBatchedPayloadForArray(batch.events);
     return getSuccessRespEvents(batchedRequest, batch.metadata, batch.destination, true);
   });
 };

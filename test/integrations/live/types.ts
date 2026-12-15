@@ -1,21 +1,20 @@
 import { z } from 'zod';
+import { LiveOAuthRefreshSchema } from '@rudderstack/integrations-lib/build/live-test';
+import type {
+  LiveAccountDefinition,
+  LiveOAuthVersion,
+  PollCheckResult,
+  PollUntilOptions,
+  RetryUntilPassesOptions,
+} from '@rudderstack/integrations-lib/build/live-test';
 import { EnvOverride } from '../envUtils';
 
-// The part of rudder-auth's account definition an integration has to state for itself: the
-// destination `type` and the account-definition `name` rudder-auth resolves its implementation
-// from (`name.toLowerCase()`). `category` is not here — it is 'destination' for every live spec,
-// so the resolver supplies it rather than making each spec repeat a constant it cannot vary.
-//
-// A plain type, not a zod schema: this is declared in TypeScript by the spec, so the compiler
-// already checks it. Zod earns its place at the LIVE_SECRET_<DEST> boundary, where the input is
-// untrusted JSON — this is not that.
-interface AccountDefinition {
-  type: string;
-  name: string;
-}
+// Keep the harness-facing names stable while sourcing the shared contracts from integrations-lib.
+type AccountDefinition = LiveAccountDefinition;
+type OAuthVersion = LiveOAuthVersion;
 
 // Resolved credentials for one destination, validated at the LIVE_SECRET_<DEST> boundary by
-// SecretResolver. The type is inferred from the schema (z.infer) so it can never drift from what
+// resolveLiveSecret. The type is inferred from the schema (z.infer) so it can never drift from what
 // is actually validated — one source of truth for the secret shape. Unknown keys are stripped;
 // unset `authType`/`config` fall back to their defaults.
 const LiveSecretSchema = z.object({
@@ -23,17 +22,11 @@ const LiveSecretSchema = z.object({
   config: z.record(z.unknown()).default({}), // merged into destination.Config
   secret: z.record(z.string()).optional(), // merged into metadata.secret
   resourceIds: z.record(z.string()).optional(), // account-scoped: listId, pixelId, audience ids, etc.
-  oauthRefresh: z
-    .object({
-      refreshToken: z.string(), // the long-lived token: the only oauth secret stored
-      providerFields: z.record(z.string()).optional(), // e.g. Salesforce instance_url, GCP project id
-    })
-    .optional(),
+  oauthRefresh: LiveOAuthRefreshSchema.optional(),
   readback: z.record(z.unknown()).optional(), // credentials for the optional verify() hook
 });
 type LiveSecret = z.infer<typeof LiveSecretSchema>;
 type AuthType = LiveSecret['authType'];
-type OAuthVersion = 'v0' | 'v1';
 
 interface LiveResource {
   type: string;
@@ -62,6 +55,9 @@ interface RunContext {
 // Fields shared by every step.
 interface Step {
   name: string;
+  // Jest timeout for this step in ms (default 120000). For a step that legitimately waits longer,
+  // e.g. a setup action polling a slow, eventually consistent search index.
+  timeoutMs?: number;
 }
 
 // Fields of the /routerTransform input `metadata` a scenario may override (the harness always sets
@@ -91,6 +87,14 @@ interface DestinationOverride {
   WorkspaceID?: string;
 }
 
+// The connected account rudder-server attaches to `destination.deliveryAccount`. The runner derives
+// it once per spec from `accountDefinition`, so transforms that branch on the account definition
+// (e.g. GARL's Data Manager path) see it on every step.
+interface DeliveryAccount {
+  id: string;
+  accountDefinitionName: string;
+}
+
 // A pipeline step: seed -> /routerTransform -> /proxy, asserting the events are delivered.
 interface PipelineStep extends Step {
   stepType: 'pipeline';
@@ -112,6 +116,15 @@ interface PipelineStep extends Step {
   // Exact number of proxy requests across all outputs (where a dontBatch regression would slip
   // through). Omit to keep the loose per-output `> 0` assertion.
   expectedProxyRequests?: number;
+  // Opt-in checks for each actual router request and its vendor response, in delivery order.
+  // The response predicate must return a boolean; the runner reports only the endpoint and HTTP
+  // status on failure, never the request or partner body (both may contain credentials).
+  expectedRequests?: readonly {
+    endpoint: string;
+    // Assert an exclusive non-empty GZIP body when this route is expected to compress.
+    bodyFormat?: 'GZIP';
+    accepts: (status: number, body: unknown) => boolean;
+  }[];
   // Declares that this step is expected to fail, and how. One field for every kind of failure —
   // a rejected item, a bad credential, a throttled batch — so the step API does not grow a
   // separate flag per error class.
@@ -125,12 +138,17 @@ interface PipelineStep extends Step {
   //   category the error category the delivery reported, when it reports one (rudder-server reads
   //            it to decide whether a credential is worth refreshing). Asserting it is what
   //            separates a specific failure branch from the generic one — both abort the job.
+  //   transformStatusCode the TRANSFORM itself must fail every seeded event with this status, so
+  //            nothing is delivered — e.g. a transform-time lookup that times out must come back
+  //            retryable (500), not aborted (400). For failures the transform derives from the
+  //            destination's live behaviour; pure validation errors stay in the mocked suite.
   //
   // A step declaring this no longer requires the batch's top-level status to be 2xx, because a
   // partial or auth failure legitimately isn't.
   expectedFailure?: {
     items?: readonly number[];
     category?: string;
+    transformStatusCode?: number;
   };
   // Re-run seed -> transform -> deliver up to this many extra times (backoff) if delivery fails.
   // For routes that decide create-vs-update by searching an eventually-consistent index: a
@@ -182,17 +200,15 @@ interface LiveScenario {
   // mid-scenario), use a VerifyStep in `steps` instead.
   verify?: {
     check: (ctx: RunContext) => Promise<void>;
-    attempts?: number; // default 4
-    delayMs?: (attempt: number) => number; // default 1000 * 2 ** attempt
-  };
+  } & RetryUntilPassesOptions;
   // Scenario teardown: armed at scenario start, drained after its steps finish (LIFO, best-effort),
   // and run even if a step failed. Prefer this over a trailing cleanup step.
   cleanup?: (ctx: RunContext) => void | Promise<void>;
 }
 
-// Per-destination contract at test/integrations/destinations/<dest>/live.ts, loaded by the registry.
+// Per-destination contract at test/integrations/destinations/<dest>/live.ts, loaded by discovery.
 interface LiveSpec {
-  enabled: boolean; // false parks the whole destination — the registry skips it
+  enabled: boolean; // false parks the whole destination — discovery skips it
   authType: AuthType;
   oauthVersion?: OAuthVersion;
   // The rudder-auth account definition for a `v1` refresh, which resolves the implementation from
@@ -276,6 +292,7 @@ interface BuildRouterTransformBodyOptions {
   secret?: Record<string, string>;
   metadataOverride?: MetadataOverride;
   destinationOverride?: DestinationOverride;
+  deliveryAccount?: DeliveryAccount;
   // Full connection object for RETL / audience destinations that read connection.config
   // (e.g. customAttributeName). Absent for event-stream destinations that don't need it.
   connection?: Record<string, unknown>;
@@ -287,8 +304,10 @@ interface RouterTransformInput {
   message: Record<string, unknown>;
   destination: {
     ID: string;
+    DestinationDefinition: { Name: string };
     Config: Record<string, unknown>;
     Enabled: boolean;
+    deliveryAccount?: DeliveryAccount;
   } & DestinationOverride;
   connection?: Record<string, unknown>;
   metadata: {
@@ -318,8 +337,18 @@ interface LiveHttpResponse {
   status: number;
   body: unknown;
 }
+interface VendorResponseObservation {
+  status: number;
+  body: unknown;
+  request: { headers: unknown; data: unknown };
+}
 interface LiveHttpClient {
-  post: (url: string, body: object) => Promise<LiveHttpResponse>;
+  // The optional callback receives the raw vendor reply and sent request before response handling.
+  post: (
+    url: string,
+    body: object,
+    onVendorResponse?: (response: VendorResponseObservation) => void,
+  ) => Promise<LiveHttpResponse>;
 }
 
 // Structured delivery failure — the retry loop and the throw site both consume this, so the
@@ -341,32 +370,8 @@ interface RunPipelineStepParams {
   http: LiveHttpClient;
   // Optional connection for destinations that require it at transform time (audience / VDM).
   connection?: Record<string, unknown>;
-}
-
-// ─── Poll helpers (poll.ts) ───
-
-interface PollCheckResult<T> {
-  done: boolean;
-  value: T;
-}
-
-interface PollUntilOptions {
-  label: string;
-  attempts: number;
-  /** Delay before the next attempt; `attempt` is 0-based (after the first check). */
-  delayMs: (attempt: number) => number;
-  /** Extra wait after a successful check (e.g. search-index settle). */
-  settleMs?: number;
-  /**
-   * When true, return the last observed value on exhaustion instead of throwing — useful for
-   * verify steps that want a jest `expect` diff of the final read-back.
-   */
-  soft?: boolean;
-}
-
-interface RetryUntilPassesOptions {
-  attempts?: number; // default 4
-  delayMs?: (attempt: number) => number; // default 1000 * 2 ** attempt
+  // Derived from the spec's accountDefinition; absent for specs that declare none.
+  deliveryAccount?: DeliveryAccount;
 }
 
 export {
@@ -383,6 +388,7 @@ export {
   EnrolledDestination,
   MetadataOverride,
   DestinationOverride,
+  DeliveryAccount,
   PipelineStep,
   ActionStep,
   VerifyStep,
@@ -396,6 +402,7 @@ export {
   SeededEvent,
   LiveHttpResponse,
   LiveHttpClient,
+  VendorResponseObservation,
   DeliveryFailure,
   RunPipelineStepParams,
   PollCheckResult,

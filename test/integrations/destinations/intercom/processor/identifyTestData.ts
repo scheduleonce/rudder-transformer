@@ -53,6 +53,15 @@ const destination: Destination = {
 
 const v1Destination = { ...destination, Config: v1Config };
 const v2Destination = { ...destination, Config: v2Config };
+// apiVersion intentionally omitted: the destination falls back to v2
+const noVersionDestination = {
+  ...destination,
+  Config: {
+    apiKey: secret4,
+    appId: '9e9cdea1-78fa-4829-a9b2-5d7f7e96d1a0',
+    collectContext: false,
+  },
+};
 
 const user1Traits = {
   age: 23,
@@ -251,11 +260,53 @@ const expectedUser7Traits = {
   signed_up_at: 1601493060,
 };
 
+// user4Traits as sent by v2: external_id instead of user_id, '_'-flattened custom attributes
+const expectedUser4TraitsV2 = {
+  name: 'Test Name',
+  phone: '9876543210',
+  email: 'test_1@test.com',
+  signed_up_at: 1601493060,
+  external_id: 'test_user_id_1',
+  custom_attributes: {
+    key1: 'value1',
+    address_city: 'Kolkata',
+    address_state: 'West Bengal',
+    'originalArray[0]_nested_field': 'nested value',
+    'originalArray[0]_tags[0]': 'tag_1',
+    'originalArray[0]_tags[1]': 'tag_2',
+    'originalArray[0]_tags[2]': 'tag_3',
+    'originalArray[1]_nested_field': 'nested value',
+    'originalArray[1]_tags[0]': 'tag_1',
+    'originalArray[2]_nested_field': 'nested value',
+    anonymousId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
+  },
+};
+
 const timestamp = '2023-11-22T10:12:44.757+05:30';
 const originalTimestamp = '2023-11-10T14:42:44.724Z';
 
 const v2Endpoint = 'https://api.intercom.io/contacts';
 const v1Endpoint = 'https://api.intercom.io/users';
+
+// rETL message where the identifier is mapped as external_id (no user_id trait)
+const rETLExternalIdMessage = (externalId: string, email: string | null) => ({
+  userId: externalId,
+  context: {
+    externalId: [{ id: externalId, type: 'INTERCOM-customer', identifierType: 'external_id' }],
+    mappedToDestination: 'true',
+    traits: { external_id: externalId },
+  },
+  integrations: { INTERCOM: { lookup: 'external_id' } },
+  traits: {
+    custom_attributes: { key1: 'value1', key2: 'value2' },
+    email,
+    external_id: externalId,
+    phone: '+91 9999999999',
+  },
+  type: 'identify',
+  timestamp,
+  originalTimestamp,
+});
 
 export const identifyTestData = [
   {
@@ -354,7 +405,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-3',
     name: 'intercom',
-    description: 'V2 version : Identify rEtl test',
+    description: 'V2 version : user_id set as identifier in rETL flow along with email',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain create user payload with all traits',
@@ -409,7 +460,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-4',
     name: 'intercom',
-    description: 'V1 version : successful identify call to create user',
+    description: 'V1 version : successful identify call with nested custom attributes',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain create user payload with all traits',
@@ -458,7 +509,8 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-5',
     name: 'intercom',
-    description: 'V1 version : successful identify call to create user',
+    description:
+      'V1 version : successful identify call with name built from firstName and lastName',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain create user payload with all traits',
@@ -507,7 +559,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-6',
     name: 'intercom',
-    description: 'V1 version : successful identify call to update user',
+    description: 'V1 version : successful identify call with name from lastName only',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain update user payload with all traits',
@@ -556,7 +608,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-7',
     name: 'intercom',
-    description: 'V1 version : successful identify call to update user',
+    description: 'V1 version : successful identify call with name from firstName only',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain update user payload with all traits',
@@ -605,7 +657,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-8',
     name: 'intercom',
-    description: 'V1 version : successful identify call to create user',
+    description: 'V1 version : successful identify call with a company that has an id',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain create user payload with all traits',
@@ -654,7 +706,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-9',
     name: 'intercom',
-    description: 'V1 version : successful identify call to create user',
+    description: 'V1 version : successful identify call with a company without id',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain create user payload with all traits',
@@ -728,7 +780,8 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-10',
     name: 'intercom',
-    description: 'V1 version : successful identify call to update user',
+    description:
+      'V1 version : successful identify call without firstName and with a company without name',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain update user payload with all traits',
@@ -786,10 +839,10 @@ export const identifyTestData = [
     id: 'intercom-identify-test-11',
     name: 'intercom',
     description:
-      'No Version : Successful identify call to create user without giving apiVersion in configuration',
+      'No Version : Successful identify call to create user without giving apiVersion in configuration (defaults to v2)',
     scenario: 'Business',
     successCriteria:
-      'Response should take v1 apiVersion by default and response status code should be 200 and response should contain create user payload with all traits',
+      'Destination should default to v2 apiVersion when it is not set, search finds no contact, and response should contain v2 create contact payload with all traits',
     feature: 'processor',
     module: 'destination',
     version: 'v0',
@@ -797,7 +850,7 @@ export const identifyTestData = [
       request: {
         body: [
           {
-            destination: { hasDynamicConfig: false, ...v1Destination, apiVersion: undefined },
+            destination: noVersionDestination,
             message: {
               anonymousId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
               context: {
@@ -819,11 +872,11 @@ export const identifyTestData = [
         body: [
           {
             output: transformResultBuilder({
-              userId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
-              endpoint: v1Endpoint,
-              headers: v1Headers,
+              userId: '',
+              endpoint: v2Endpoint,
+              headers: { ...v2Headers, Authorization: authHeader4 },
               method: 'POST',
-              JSON: expectedUser4Traits,
+              JSON: expectedUser4TraitsV2,
             }),
             statusCode: 200,
             metadata: generateMetadata(1),
@@ -836,10 +889,10 @@ export const identifyTestData = [
     id: 'intercom-identify-test-12',
     name: 'intercom',
     description:
-      'No Version : Successful identify call to create user without giving apiVersion in configuration',
+      'No Version : Successful identify call to create user without giving apiVersion in configuration (defaults to v2)',
     scenario: 'Business',
     successCriteria:
-      'Response should take v1 apiVersion by default and response status code should be 200 and response should contain create user payload with all traits',
+      'Destination should default to v2 apiVersion when it is not set, search finds no contact, and response should contain v2 create contact payload with all traits',
     feature: 'processor',
     module: 'destination',
     version: 'v0',
@@ -847,7 +900,7 @@ export const identifyTestData = [
       request: {
         body: [
           {
-            destination: { hasDynamicConfig: false, ...v1Destination, apiVersion: undefined },
+            destination: noVersionDestination,
             message: {
               anonymousId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
               context: {
@@ -869,11 +922,11 @@ export const identifyTestData = [
         body: [
           {
             output: transformResultBuilder({
-              userId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
-              endpoint: v1Endpoint,
-              headers: v1Headers,
+              userId: '',
+              endpoint: v2Endpoint,
+              headers: { ...v2Headers, Authorization: authHeader4 },
               method: 'POST',
-              JSON: expectedUser5Traits,
+              JSON: expectedUser7Traits,
             }),
             statusCode: 200,
             metadata: generateMetadata(1),
@@ -886,10 +939,10 @@ export const identifyTestData = [
     id: 'intercom-identify-test-13',
     name: 'intercom',
     description:
-      'No Version : Successful identify call to update user without giving apiVersion in configuration',
+      'No Version : Successful identify call to update user without giving apiVersion in configuration (defaults to v2)',
     scenario: 'Business',
     successCriteria:
-      'Response should take v1 apiVersion by default and response status code should be 200 and response should contain update user payload with all traits',
+      'Destination should default to v2 apiVersion when it is not set, search finds an existing contact, and response should contain v2 update contact payload with all traits',
     feature: 'processor',
     module: 'destination',
     version: 'v0',
@@ -897,11 +950,11 @@ export const identifyTestData = [
       request: {
         body: [
           {
-            destination: { hasDynamicConfig: false, ...v1Destination, apiVersion: undefined },
+            destination: noVersionDestination,
             message: {
               anonymousId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
               context: {
-                traits: { ...user5Traits, firstName: undefined },
+                traits: { ...user5Traits, firstName: undefined, email: 'test_3@test.com' },
                 userAgent: 'unknown',
               },
               type: 'identify',
@@ -919,11 +972,11 @@ export const identifyTestData = [
         body: [
           {
             output: transformResultBuilder({
-              userId: '58b21c2d-f8d5-4410-a2d0-b268a26b7e33',
-              endpoint: v1Endpoint,
-              headers: v1Headers,
-              method: 'POST',
-              JSON: { ...expectedUser5Traits, name: 'Name' },
+              userId: '',
+              endpoint: `${v2Endpoint}/7070129940741e45d041`,
+              headers: { ...v2Headers, Authorization: authHeader4 },
+              method: 'PUT',
+              JSON: { ...expectedUser7Traits, email: 'test_3@test.com', name: 'Name' },
             }),
             statusCode: 200,
             metadata: generateMetadata(1),
@@ -985,7 +1038,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-15',
     name: 'intercom',
-    description: 'V1 version : Identify rEtl test',
+    description: 'V1 version : user_id set as identifier in rETL flow along with email',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain create user payload with all traits',
@@ -1045,7 +1098,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-16',
     name: 'intercom',
-    description: 'V1 version : Identify test with different lookup field than email',
+    description: 'V2 version : Update contact with external_id as lookup field',
     scenario: 'Business',
     successCriteria:
       'Response status code should be 200 and response should contain update user payload with all traits',
@@ -1105,7 +1158,7 @@ export const identifyTestData = [
     id: 'intercom-identify-test-17',
     name: 'intercom',
     description:
-      'V2 version : user_id set as indentifier in rETL flow and that user_id is not present on intercom',
+      'V2 version : user_id set as identifier in rETL flow and that user_id is not present on intercom',
     scenario: 'Business',
     successCriteria:
       'Response should contain create user payload with post method and with both user_id and external_id in the body along with other traits',
@@ -1201,7 +1254,7 @@ export const identifyTestData = [
     id: 'intercom-identify-test-18',
     name: 'intercom',
     description:
-      'V2 version : user_id set as indentifier in rETL flow and that user_id is present on intercom',
+      'V2 version : user_id set as identifier in rETL flow and that user_id is present on intercom',
     scenario: 'Business',
     successCriteria:
       'Response should contain update user payload with put method and with both user_id and external_id in the body along with other traits',
@@ -1296,7 +1349,7 @@ export const identifyTestData = [
   {
     id: 'intercom-identify-test-19',
     name: 'intercom',
-    description: 'V1 version : user_id set as indentifier in rETL flow',
+    description: 'V1 version : user_id set as identifier in rETL flow',
     scenario: 'Business',
     successCriteria:
       'Response should contain create user payload with post method and with only user_id in the body along with other traits',
@@ -1379,6 +1432,380 @@ export const identifyTestData = [
               version: '1',
             },
             statusCode: 200,
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-20',
+    name: 'intercom',
+    description:
+      'V2 version : external_id set as identifier in rETL flow without email and that external_id is not present on intercom',
+    scenario: 'Business',
+    successCriteria:
+      'Response should contain create user payload with post method and the mapped external_id in the body',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: rETLExternalIdMessage('user@1', null),
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: v2Endpoint,
+              headers: v2Headers,
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                external_id: 'user@1',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-21',
+    name: 'intercom',
+    description:
+      'V2 version : external_id set as identifier in rETL flow without email and that external_id is present on intercom',
+    scenario: 'Business',
+    successCriteria:
+      'Response should contain update user payload with put method and the mapped external_id in the body',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: rETLExternalIdMessage('user@2', null),
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: `${v2Endpoint}/70701240741e45d040`,
+              headers: v2Headers,
+              method: 'PUT',
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                external_id: 'user@2',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-22',
+    name: 'intercom',
+    description: 'V2 version : external_id set as identifier in rETL flow along with email',
+    scenario: 'Business',
+    successCriteria:
+      'Contact found by external_id: response should update it with both email and external_id',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: rETLExternalIdMessage('user@2', 'test+2@rudderlabs.com'),
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: `${v2Endpoint}/70701240741e45d040`,
+              headers: v2Headers,
+              method: 'PUT',
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'test+2@rudderlabs.com',
+                external_id: 'user@2',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-23',
+    name: 'intercom',
+    description:
+      'V2 version : external_id set as identifier in rETL flow, email held only by another external_id',
+    scenario: 'Business',
+    successCriteria:
+      'Another user holds the email: response should create a separate contact with both fields',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: rETLExternalIdMessage('user@1', 'other-owner@rudderlabs.com'),
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: v2Endpoint,
+              headers: v2Headers,
+              method: 'POST',
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'other-owner@rudderlabs.com',
+                external_id: 'user@1',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-24',
+    name: 'intercom',
+    description:
+      'V2 version : external_id set as identifier in rETL flow, contact holds the email without an external_id',
+    scenario: 'Business',
+    successCriteria:
+      'Intercom refuses a create here, so the response should update that contact with the external_id',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: rETLExternalIdMessage('user@1', 'email-only@rudderlabs.com'),
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: `${v2Endpoint}/8070129940741e45d043`,
+              headers: v2Headers,
+              method: 'PUT',
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'email-only@rudderlabs.com',
+                external_id: 'user@1',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-25',
+    name: 'intercom',
+    description:
+      'V2 version : external_id set as identifier in rETL flow, search is stale about a claimed contact',
+    scenario: 'Business',
+    successCriteria:
+      'The direct read shows the contact is taken: response should create a separate contact',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: rETLExternalIdMessage('user@1', 'stale-index@rudderlabs.com'),
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: v2Endpoint,
+              headers: v2Headers,
+              method: 'POST',
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'stale-index@rudderlabs.com',
+                external_id: 'user@1',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-26',
+    name: 'intercom',
+    description: 'V2 version : external_id in rETL traits with email but no lookup override',
+    scenario: 'Business',
+    successCriteria:
+      'Without the lookup override, behaviour is unchanged: match by email and drop external_id',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: {
+              ...rETLExternalIdMessage('user@2', 'test+2@rudderlabs.com'),
+              integrations: { All: true },
+            },
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: `${v2Endpoint}/7070129940741e45d040`,
+              headers: v2Headers,
+              method: 'PUT',
+              JSON: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'test+2@rudderlabs.com',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'intercom-identify-test-27',
+    name: 'intercom',
+    description: 'V2 version : rETL row claims an email-only contact with company.remove set',
+    scenario: 'Business',
+    successCriteria:
+      'The row was not found by external_id, so no company detach runs: the only request is the PUT',
+    feature: 'processor',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: [
+          {
+            destination: v2Destination,
+            message: {
+              ...rETLExternalIdMessage('user@1', 'email-only@rudderlabs.com'),
+              traits: {
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'email-only@rudderlabs.com',
+                external_id: 'user@1',
+                phone: '+91 9999999999',
+                company: { id: 'no-detach-mock-exists', remove: true },
+              },
+            },
+            metadata: generateMetadata(1),
+          },
+        ],
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: [
+          {
+            output: transformResultBuilder({
+              userId: '',
+              endpoint: `${v2Endpoint}/8070129940741e45d043`,
+              headers: v2Headers,
+              method: 'PUT',
+              JSON: {
+                company: { id: 'no-detach-mock-exists', remove: true },
+                custom_attributes: { key1: 'value1', key2: 'value2' },
+                email: 'email-only@rudderlabs.com',
+                external_id: 'user@1',
+                phone: '+91 9999999999',
+              },
+            }),
+            statusCode: 200,
+            metadata: generateMetadata(1),
           },
         ],
       },

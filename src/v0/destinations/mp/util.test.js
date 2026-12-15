@@ -12,7 +12,6 @@ const {
   validateMixpanelPayloadLimits,
   toArray,
 } = require('./util');
-const { FEATURE_GZIP_SUPPORT } = require('../../util/constant');
 const { ConfigurationError, InstrumentationError } = require('@rudderstack/integrations-lib');
 const {
   mappingConfig,
@@ -208,7 +207,8 @@ describe('Unit test cases for batchEvents', () => {
           body: {
             FORM: {},
             JSON: {},
-            JSON_ARRAY: { batch: JSON.stringify([{ prop: 1 }, { prop: 2 }]) },
+            JSON_ARRAY: {},
+            GZIP: { payload: JSON.stringify([{ prop: 1 }, { prop: 2 }]) },
             XML: {},
           },
           endpoint: '/engage',
@@ -229,7 +229,8 @@ describe('Unit test cases for batchEvents', () => {
           body: {
             FORM: {},
             JSON: {},
-            JSON_ARRAY: { batch: JSON.stringify([{ prop: 3 }]) },
+            JSON_ARRAY: {},
+            GZIP: { payload: JSON.stringify([{ prop: 3 }]) },
             XML: {},
           },
           endpoint: '/engage',
@@ -289,9 +290,7 @@ describe('Unit test cases for generateBatchedPayloadForArray', () => {
       version: '1',
     };
 
-    const result = generateBatchedPayloadForArray(events, {
-      features: { [FEATURE_GZIP_SUPPORT]: true },
-    });
+    const result = generateBatchedPayloadForArray(events);
 
     expect(result).toEqual(expectedBatchedRequest);
   });
@@ -327,11 +326,111 @@ describe('Unit test cases for generateBatchedPayloadForArray', () => {
       version: '1',
     };
 
-    const result = generateBatchedPayloadForArray(events, {
-      features: { [FEATURE_GZIP_SUPPORT]: true },
-    });
+    const result = generateBatchedPayloadForArray(events);
 
     expect(result).toEqual(expectedBatchedRequest);
+  });
+});
+
+describe('Mixpanel batched gzip', () => {
+  const workspaceId = 'workspace-1';
+  const batch = [{ event: 'first' }, { event: 'second' }];
+  const eventsFor = (endpointPath) =>
+    batch.map((event) => ({
+      endpoint: `https://api.mixpanel.com/${endpointPath}/`,
+      endpointPath,
+      headers: { 'Content-Type': 'application/json' },
+      params: { verbose: 2 },
+      body: { JSON_ARRAY: { batch: JSON.stringify([event]) } },
+    }));
+
+  const gzipCases = [
+    { endpointPath: 'engage', expectedGzip: true },
+    { endpointPath: 'groups', expectedGzip: true },
+    { endpointPath: 'other', expectedGzip: false },
+  ];
+
+  it.each(gzipCases)('$endpointPath uses GZIP=$expectedGzip', ({ endpointPath, expectedGzip }) => {
+    const result = generateBatchedPayloadForArray(eventsFor(endpointPath));
+
+    expect(result).toEqual({
+      version: '1',
+      type: 'REST',
+      method: 'POST',
+      endpoint: `https://api.mixpanel.com/${endpointPath}/`,
+      endpointPath,
+      headers: { 'Content-Type': 'application/json' },
+      params: { verbose: 2 },
+      body: {
+        JSON: {},
+        JSON_ARRAY: expectedGzip ? {} : { batch: JSON.stringify(batch) },
+        XML: {},
+        FORM: {},
+        ...(expectedGzip ? { GZIP: { payload: JSON.stringify(batch) } } : {}),
+      },
+      files: {},
+    });
+  });
+
+  it('batches engage events as GZIP without changing metadata', () => {
+    const destination = { ID: 'mp-destination' };
+    const engageEvents = eventsFor('engage');
+    const input = engageEvents.map((message, index) => ({
+      message,
+      metadata: { jobId: index + 1, workspaceId },
+      destination,
+    }));
+
+    expect(batchEvents(input, maxBatchSizeMock)).toEqual([
+      {
+        batchedRequest: {
+          version: '1',
+          type: 'REST',
+          method: 'POST',
+          endpoint: 'https://api.mixpanel.com/engage/',
+          endpointPath: 'engage',
+          headers: { 'Content-Type': 'application/json' },
+          params: { verbose: 2 },
+          body: {
+            JSON: {},
+            JSON_ARRAY: {},
+            XML: {},
+            FORM: {},
+            GZIP: { payload: JSON.stringify(batch) },
+          },
+          files: {},
+        },
+        metadata: [
+          { jobId: 1, workspaceId },
+          { jobId: 2, workspaceId },
+        ],
+        destination,
+        batched: true,
+        statusCode: 200,
+      },
+    ]);
+  });
+
+  it('/import uses GZIP', () => {
+    const result = generateBatchedPayloadForArray(eventsFor('import'));
+
+    expect(result).toEqual({
+      version: '1',
+      type: 'REST',
+      method: 'POST',
+      endpoint: 'https://api.mixpanel.com/import/',
+      endpointPath: 'import',
+      headers: { 'Content-Type': 'application/json' },
+      params: { verbose: 2 },
+      body: {
+        JSON: {},
+        JSON_ARRAY: {},
+        XML: {},
+        FORM: {},
+        GZIP: { payload: JSON.stringify(batch) },
+      },
+      files: {},
+    });
   });
 });
 

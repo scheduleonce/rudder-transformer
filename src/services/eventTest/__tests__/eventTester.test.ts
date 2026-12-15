@@ -1,14 +1,27 @@
+import sha256 from 'sha256';
 import { EventTesterService } from '../eventTester';
 import { NativeIntegrationDestinationService } from '../../destination/nativeIntegration';
-import { userTransformHandler } from '../../../routerUtils';
+import { sendToDestination, userTransformHandler } from '../../../routerUtils';
 import { FetchHandler } from '../../../helpers/fetchHandlers';
+import { ServiceSelector } from '../../../helpers/serviceSelector';
+import type { DestinationService } from '../../../interfaces/DestinationService';
+import { ACCOUNT_DEFINITION_NAMES } from '../../../v0/destinations/custom_audience/constants';
+import {
+  connection as customAudienceConnection,
+  destination as customAudienceDestination,
+} from '../../../../test/integrations/destinations/custom_audience/common';
 
 jest.mock('../../../routerUtils', () => ({
   ...jest.requireActual('../../../routerUtils'),
+  sendToDestination: jest.fn(),
   userTransformHandler: jest.fn(),
 }));
 
 const mockUserTransformHandler = userTransformHandler as jest.Mock;
+const mockSendToDestination = jest.mocked(sendToDestination);
+
+const deliveredMessage =
+  'Delivered by the destination during transformation; no request left to send';
 
 const sampleOutput = {
   version: '1',
@@ -30,6 +43,46 @@ const buildV1Event = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+type DestTransformSpyService = {
+  runDestTransform: (options: {
+    version: string;
+    dest: string;
+    events: unknown[];
+    isPreview: boolean;
+  }) => Promise<Array<{ payload: unknown } | { error: string }>>;
+};
+
+describe('EventTesterService.transformDestination', () => {
+  it('preserves lower-camel deliveryAccount while retaining existing key conversion', () => {
+    const destination = (
+      EventTesterService as unknown as {
+        transformDestination: (input: Record<string, unknown>) => Record<string, unknown>;
+      }
+    ).transformDestination({
+      id: 'dest-id',
+      workspaceId: 'workspace-id',
+      revisionId: 'revision-id',
+      destinationDefinition: { id: 'definition-id', name: 'TEST' },
+      deliveryAccount: { secret: { token: 'secret' } },
+      deleteAccount: { id: 'delete-account' },
+      hasDynamicConfig: true,
+      version: 2,
+    });
+
+    expect(destination).toEqual({
+      ID: 'dest-id',
+      WorkspaceID: 'workspace-id',
+      RevisionId: 'revision-id',
+      DestinationDefinition: { ID: 'definition-id', Name: 'TEST' },
+      deliveryAccount: { secret: { token: 'secret' } },
+      DeleteAccount: { id: 'delete-account' },
+      HasDynamicConfig: true,
+      version: 2,
+    });
+    expect(destination).not.toHaveProperty('DeliveryAccount');
+  });
+});
+
 describe('EventTesterService.testEvent', () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -44,16 +97,7 @@ describe('EventTesterService.testEvent', () => {
 
   it('returns dest_transformed_payload when only dest_transform is enabled', async () => {
     jest
-      .spyOn(
-        EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
-        },
-        'runDestTransform',
-      )
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([{ payload: sampleOutput }]);
 
     const result = await EventTesterService.testEvent(
@@ -68,6 +112,95 @@ describe('EventTesterService.testEvent', () => {
 
     expect(result).toEqual([{ dest_transformed_payload: [sampleOutput] }]);
   });
+
+  it.each([false, true])(
+    'shows a request-free 299 with send_to_destination=%s without sending it',
+    async (sendToDestinationEnabled) => {
+      jest
+        .spyOn(NativeIntegrationDestinationService.prototype, 'doRouterTransformation')
+        .mockResolvedValue([
+          {
+            metadata: [],
+            destination: customAudienceDestination,
+            batched: false,
+            statusCode: 299,
+          },
+        ]);
+
+      const result = await EventTesterService.testEvent(
+        [
+          buildV1Event({
+            stage: {
+              user_transform: false,
+              dest_transform: true,
+              send_to_destination: sendToDestinationEnabled,
+            },
+          }),
+        ],
+        'v0',
+        'custom_audience',
+      );
+
+      expect(result).toEqual([
+        {
+          dest_transformed_payload: { statusCode: 299, message: deliveredMessage },
+          ...(sendToDestinationEnabled && {
+            destination_response: deliveredMessage,
+            destination_response_status: 299,
+          }),
+        },
+      ]);
+      expect(mockSendToDestination).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      name: 'false',
+      stage: { user_transform: false, dest_transform: true, send_to_destination: false },
+    },
+    { name: 'omitted', stage: { user_transform: false, dest_transform: true } },
+  ])(
+    'previews a Client Credentials account when send_to_destination is $name',
+    async ({ stage }) => {
+      const result = await EventTesterService.testEvent(
+        [
+          buildV1Event({
+            message: {
+              type: 'record',
+              action: 'insert',
+              identifiers: { email: sha256('a@b.com') },
+            },
+            destination: {
+              id: 'dest-1',
+              workspaceId: 'ws-1',
+              destinationDefinition: { name: 'CUSTOM_AUDIENCE' },
+              config: customAudienceDestination.Config,
+              deliveryAccount: {
+                accountDefinitionName: ACCOUNT_DEFINITION_NAMES.CLIENT_CREDENTIALS,
+                options: {},
+                secret: {},
+              },
+            },
+            connection: customAudienceConnection,
+            stage,
+          }),
+        ],
+        'v0',
+        'custom_audience',
+      );
+
+      expect(result).toEqual([
+        {
+          dest_transformed_payload: [
+            expect.objectContaining({
+              headers: expect.objectContaining({ Authorization: 'Bearer ********' }),
+            }),
+          ],
+        },
+      ]);
+    },
+  );
 
   it('aborts dest_transform when user_transform fails', async () => {
     jest
@@ -115,16 +248,7 @@ describe('EventTesterService.testEvent', () => {
       .mockResolvedValue([{ message: { type: 'record', transformed: true } }]);
 
     jest
-      .spyOn(
-        EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
-        },
-        'runDestTransform',
-      )
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([{ payload: sampleOutput }]);
 
     jest
@@ -166,16 +290,7 @@ describe('EventTesterService.testEvent', () => {
 
   it('aborts send_to_destination when dest_transform fails', async () => {
     jest
-      .spyOn(
-        EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
-        },
-        'runDestTransform',
-      )
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([{ error: 'batch transform failed' }]);
 
     const result = await EventTesterService.testEvent(
@@ -205,6 +320,97 @@ describe('EventTesterService.testEventV2', () => {
     jest.clearAllMocks();
   });
 
+  it.each([false, true])(
+    'shows a request-free 299 with send_to_destination=%s without sending it',
+    async (sendToDestinationEnabled) => {
+      jest
+        .spyOn(NativeIntegrationDestinationService.prototype, 'doRouterTransformation')
+        .mockResolvedValue([
+          {
+            metadata: [],
+            destination: customAudienceDestination,
+            batched: false,
+            statusCode: 299,
+          },
+        ]);
+
+      const result = await EventTesterService.testEventV2(
+        {
+          events: [{ type: 'record' }],
+          destination: { workspaceId: 'ws-1', destinationDefinition: {} },
+          stage: { dest_transform: true, send_to_destination: sendToDestinationEnabled },
+        },
+        'v0',
+        'custom_audience',
+      );
+
+      expect(result).toEqual({
+        dest_transform_output: [
+          {
+            dest_transformed_payload: { statusCode: 299, message: deliveredMessage },
+            ...(sendToDestinationEnabled && {
+              destination_response: deliveredMessage,
+              destination_response_status: 299,
+            }),
+          },
+        ],
+      });
+      expect(mockSendToDestination).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends a request-bearing 299 beside a delivered entry without resending the latter', async () => {
+    jest
+      .spyOn(NativeIntegrationDestinationService.prototype, 'doRouterTransformation')
+      .mockResolvedValue([
+        {
+          metadata: [],
+          destination: customAudienceDestination,
+          batched: false,
+          statusCode: 299,
+        },
+        {
+          batchedRequest: sampleOutput,
+          metadata: [],
+          destination: customAudienceDestination,
+          batched: false,
+          statusCode: 299,
+        },
+      ]);
+    mockSendToDestination.mockResolvedValue({
+      headers: { 'content-type': 'application/json' },
+      response: 'ok',
+      status: 200,
+    });
+
+    const result = await EventTesterService.testEventV2(
+      {
+        events: [{ type: 'record' }, { type: 'record' }],
+        destination: { workspaceId: 'ws-1', destinationDefinition: {} },
+        stage: { dest_transform: true, send_to_destination: true },
+      },
+      'v0',
+      'custom_audience',
+    );
+
+    expect(result).toEqual({
+      dest_transform_output: [
+        {
+          dest_transformed_payload: { statusCode: 299, message: deliveredMessage },
+          destination_response: deliveredMessage,
+          destination_response_status: 299,
+        },
+        {
+          dest_transformed_payload: sampleOutput,
+          destination_response: 'ok',
+          destination_response_status: 200,
+        },
+      ],
+    });
+    expect(mockSendToDestination).toHaveBeenCalledTimes(1);
+    expect(mockSendToDestination).toHaveBeenCalledWith('custom_audience', sampleOutput);
+  });
+
   it('runs user transform per event and forwards only successful events into batch dest transform', async () => {
     const runUserTransformSpy = jest
       .spyOn(
@@ -220,16 +426,7 @@ describe('EventTesterService.testEventV2', () => {
       ]);
 
     const runDestTransformSpy = jest
-      .spyOn(
-        EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
-        },
-        'runDestTransform',
-      )
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([{ payload: sampleOutput }]);
 
     const result = await EventTesterService.testEventV2(
@@ -249,15 +446,16 @@ describe('EventTesterService.testEventV2', () => {
     );
 
     expect(runUserTransformSpy).toHaveBeenCalledTimes(1);
-    expect(runDestTransformSpy).toHaveBeenCalledWith(
-      'v0',
-      'custom_audience',
-      expect.arrayContaining([
+    expect(runDestTransformSpy).toHaveBeenCalledWith({
+      version: 'v0',
+      dest: 'custom_audience',
+      events: expect.arrayContaining([
         expect.objectContaining({ message: { type: 'record', id: 'ok-1' } }),
         expect.objectContaining({ message: { type: 'record', id: 'ok-2' } }),
       ]),
-    );
-    expect(runDestTransformSpy.mock.calls[0][2]).toHaveLength(2);
+      isPreview: true,
+    });
+    expect(runDestTransformSpy.mock.calls[0][0].events).toHaveLength(2);
     expect(result).toEqual({
       user_transformed_payload: [
         { type: 'record', id: 'ok-1' },
@@ -268,18 +466,99 @@ describe('EventTesterService.testEventV2', () => {
     });
   });
 
-  it('maps destination responses/statuses 1:1 to batched transformed payloads', async () => {
+  it.each([
+    {
+      name: 'Preview',
+      stage: { user_transform: false, dest_transform: true, send_to_destination: false },
+      isPreview: true,
+    },
+    {
+      name: 'Preview with send flag omitted',
+      stage: { user_transform: false, dest_transform: true },
+      isPreview: true,
+    },
+    {
+      name: 'Send',
+      stage: { user_transform: false, dest_transform: true, send_to_destination: true },
+      isPreview: false,
+    },
+  ])('sets isPreview correctly for $name', async ({ stage, isPreview }) => {
     jest
       .spyOn(
         EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
+          sendPayloadsToDestination: (
+            destination: string,
+            transformedPayloads: unknown[],
+          ) => Promise<{ responses: unknown[]; statuses: number[] }>;
         },
-        'runDestTransform',
+        'sendPayloadsToDestination',
       )
+      .mockResolvedValue({ responses: ['ok'], statuses: [200] });
+    const doRouterSpy = jest
+      .spyOn(NativeIntegrationDestinationService.prototype, 'doRouterTransformation')
+      .mockResolvedValue([
+        {
+          batchedRequest: sampleOutput,
+          metadata: [{}] as any,
+          destination: {} as any,
+          batched: false,
+          statusCode: 200,
+        },
+      ]);
+    const payload = {
+      events: [{ type: 'record' }],
+      destination: { workspaceId: 'ws-1', destinationDefinition: {} },
+      stage,
+    };
+    await EventTesterService.testEventV2(payload, 'v0', 'custom_audience');
+
+    expect(doRouterSpy).toHaveBeenCalledTimes(1);
+    const [{ metadata }] = doRouterSpy.mock.calls[0][0];
+    if (isPreview) expect(metadata).toHaveProperty('isPreview', true);
+    else expect(metadata).not.toHaveProperty('isPreview');
+  });
+
+  it('previews native HTTP v2 batches without a connection', async () => {
+    const result = await EventTesterService.testEventV2(
+      {
+        events: [
+          { type: 'track', id: 'a' },
+          { type: 'track', id: 'b' },
+        ],
+        destination: {
+          id: 'http-preview',
+          name: 'HTTP',
+          workspaceId: 'ws-http-preview',
+          version: 2,
+          enabled: true,
+          transformations: [],
+          destinationDefinition: { id: 'http', name: 'HTTP', displayName: 'HTTP', config: {} },
+          config: {
+            apiUrl: 'https://example.org/events',
+            method: 'POST',
+            maxBatchSize: 100,
+            requestBodyTemplate: '{ "items": [$$.events.{ "id": id }] }',
+          },
+        },
+        stage: { dest_transform: true },
+      },
+      'v0',
+      'http',
+    );
+    expect(result.dest_transform_output).toHaveLength(1);
+    const transformed = result.dest_transform_output[0].dest_transformed_payload as {
+      body: { JSON_ARRAY: { batch: string } };
+      endpoint: string;
+    };
+    expect(transformed.endpoint).toBe('https://example.org/events');
+    expect(JSON.parse(transformed.body.JSON_ARRAY.batch)).toEqual({
+      items: [{ id: 'a' }, { id: 'b' }],
+    });
+  });
+
+  it('maps destination responses/statuses 1:1 to batched transformed payloads', async () => {
+    jest
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([
         { payload: sampleOutput },
         { payload: { ...sampleOutput, endpoint: 'https://api.example.com/y' } },
@@ -327,16 +606,7 @@ describe('EventTesterService.testEventV2', () => {
 
   it('returns error and aborts send when dest transform fails', async () => {
     jest
-      .spyOn(
-        EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
-        },
-        'runDestTransform',
-      )
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([{ error: 'template evaluation failed' }]);
 
     const result = await EventTesterService.testEventV2(
@@ -361,16 +631,7 @@ describe('EventTesterService.testEventV2', () => {
   it('interleaves successes and errors when dest transform partially fails', async () => {
     const failedOutput = { error: 'invalid field mapping' };
     jest
-      .spyOn(
-        EventTesterService as unknown as {
-          runDestTransform: (
-            version: string,
-            dest: string,
-            events: unknown[],
-          ) => Promise<Array<{ payload: unknown } | { error: string }>>;
-        },
-        'runDestTransform',
-      )
+      .spyOn(EventTesterService as unknown as DestTransformSpyService, 'runDestTransform')
       .mockResolvedValue([
         { payload: sampleOutput },
         { error: 'invalid field mapping' },
@@ -451,7 +712,11 @@ describe('EventTesterService.runUserTransform', () => {
       'custom_audience',
     );
 
-    expect(innerHandler).toHaveBeenCalledWith([expect.anything()], 'transform-v1', []);
+    expect(innerHandler).toHaveBeenCalledWith(
+      [expect.objectContaining({ metadata: { workspaceId: 'ws-1' } })],
+      'transform-v1',
+      [],
+    );
     expect(result).toEqual([{ user_transformed_payload: { type: 'record', transformed: true } }]);
   });
 
@@ -558,6 +823,55 @@ describe('EventTesterService.runDestTransform', () => {
     jest.clearAllMocks();
   });
 
+  it('selects and initializes the destination service by destination type and workspace', async () => {
+    const init = jest.fn();
+    const doRouterTransformation = jest.fn().mockResolvedValue([
+      {
+        batchedRequest: sampleOutput,
+        metadata: [{}] as any,
+        destination: {} as any,
+        batched: false,
+        statusCode: 200,
+      },
+    ]);
+    const doProcessorTransformation = jest.fn();
+    const service = {
+      init,
+      doRouterTransformation,
+      doProcessorTransformation,
+    } as unknown as DestinationService;
+    const selectorSpy = jest
+      .spyOn(ServiceSelector, 'getDestinationServiceByType')
+      .mockReturnValue(service);
+
+    const result = await EventTesterService.testEvent(
+      [
+        buildV1Event({
+          message: { type: 'track', event: 'Webhook Triggered' },
+          stage: { user_transform: false, dest_transform: true, send_to_destination: false },
+          destination: { workspaceId: 'workspace-http', destinationDefinition: {} },
+        }),
+      ],
+      'v0',
+      'http',
+    );
+
+    expect(selectorSpy).toHaveBeenCalledWith('http', 'workspace-http', undefined);
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(doRouterTransformation).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          metadata: { workspaceId: 'workspace-http', jobId: 1, isPreview: true },
+        }),
+      ],
+      'http',
+      'v0',
+      {},
+    );
+    expect(doProcessorTransformation).not.toHaveBeenCalled();
+    expect(result).toEqual([{ dest_transformed_payload: [sampleOutput] }]);
+  });
+
   it('delegates to NativeIntegrationDestinationService.doRouterTransformation', async () => {
     const doRouterSpy = jest
       .spyOn(NativeIntegrationDestinationService.prototype, 'doRouterTransformation')
@@ -634,7 +948,7 @@ describe('EventTesterService.runDestTransform', () => {
         destination: expect.objectContaining({
           ID: 'dest-id',
           Name: 'Test Destination',
-          WorkspaceId: 'ws-1',
+          WorkspaceID: 'ws-1',
         }),
       }),
       {},

@@ -62,11 +62,17 @@ import type {
   HubSpotTrackEventRequest,
   HubSpotPropertyV3,
   HubSpotPropertiesV3Response,
+  HubSpotBatchInputItem,
 } from './types';
-import { isDateLike, isHubSpotExternalIdInfo, isHubSpotSearchResponse } from './types';
+import {
+  hasPropertiesRecord,
+  isDateLike,
+  isHubSpotExternalIdInfo,
+  isHubSpotSearchResponse,
+} from './types';
 
 const UNSUPPORTED_LEGACY_AUTH_ERROR =
-  'HubSpot API Key authentication is no longer supported. Use Private Apps authentication.';
+  'HubSpot API Key authentication is no longer supported. Use a private app access token or service key.';
 
 /**
  * validate destination config and check for existence of data
@@ -84,7 +90,7 @@ const validateDestinationConfig = ({ Config }: HubSpotDestination): Configuratio
 };
 
 /**
- * Adds HubSpot Private Apps authorization header to a response-like object.
+ * Adds a HubSpot access token or service key authorization header to a response-like object.
  */
 const addHsAuthorisationHeader = <T extends { headers?: Record<string, unknown> }>(
   response: T,
@@ -949,9 +955,6 @@ const removeHubSpotSystemField = (properties: Record<string, unknown>): Record<s
 const uniqueObjectPropertiesCache = new Cache(
   'HS_OBJECT_PROPERTIES_V3',
   CONTACT_PROPERTIES_CACHE_TTL,
-  {
-    destType: DESTINATION,
-  },
 );
 
 /**
@@ -1069,6 +1072,29 @@ const recordTransformFlow = (
   });
 };
 
+/**
+ * Adds one rETL row to a batch/update request, keyed by record id. HubSpot rejects the whole
+ * batch/update (400, "Duplicate IDs found in batch input") if an id appears more than once, so a
+ * row whose id is already in the batch is combined into that input: a later row's value wins for
+ * the same property, and the input's objectWriteTraceId lists every job behind it (comma-separated)
+ * so the response handler can map a per-record error or a missing result back to its jobs. A
+ * repeated id is always combined, never pushed a second time.
+ */
+const pushOrCombineUpdateInput = (
+  inputs: Array<HubSpotBatchInputItem | Record<string, unknown>>,
+  { id, json, traceId }: { id: string | undefined; json: unknown; traceId: string },
+): void => {
+  const properties = hasPropertiesRecord(json) ? json.properties : {};
+  const existing = inputs.find((input) => input.id === id);
+  if (existing) {
+    const existingProperties = hasPropertiesRecord(existing) ? existing.properties : {};
+    existing.properties = { ...existingProperties, ...properties };
+    existing.objectWriteTraceId = `${existing.objectWriteTraceId},${traceId}`;
+    return;
+  }
+  inputs.push({ ...(json as Record<string, unknown>), id, objectWriteTraceId: traceId });
+};
+
 export {
   validateDestinationConfig,
   addHsAuthorisationHeader,
@@ -1082,6 +1108,7 @@ export {
   getEventAndPropertiesFromConfig,
   searchContacts,
   splitEventsForCreateUpdate,
+  setHsSearchId,
   getHsSearchId,
   validatePayloadDataTypes,
   getUTCMidnightTimeStampValue,
@@ -1093,4 +1120,5 @@ export {
   getLookupFieldValue,
   isLookupFieldUnique,
   recordTransformFlow,
+  pushOrCombineUpdateInput,
 };

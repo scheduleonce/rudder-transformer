@@ -1,7 +1,7 @@
 import { sendToDestination, userTransformHandler } from '../../routerUtils';
 import { FixMe } from '../../types';
 import { isDestinationRouterTransformEnabled } from '../../features';
-import { NativeIntegrationDestinationService } from '../destination/nativeIntegration';
+import { ServiceSelector } from '../../helpers/serviceSelector';
 import type { Destination, Connection } from '../../types/controlPlaneConfig';
 import type { Metadata, RudderMessage } from '../../types/rudderEvents';
 import type { ProcessorTransformationRequest, RouterTransformationRequestData } from '../../types';
@@ -26,12 +26,23 @@ type EventTesterV2Payload = {
   libraries?: Record<string, unknown>[];
 };
 
+type DestTransformOptions = {
+  version: string;
+  dest: string;
+  events: DestTransformInput[];
+  isPreview: boolean;
+};
+
 type UserTransformResult = {
   message?: Record<string, unknown>;
   error?: string;
 };
 
-type DestTransformEntry = { payload: unknown } | { error: string };
+const ALREADY_DELIVERED_MESSAGE =
+  'Delivered by the destination during transformation; no request left to send';
+
+type AlreadyDeliveredEntry = { statusCode: 299; message: string };
+type DestTransformEntry = { payload: unknown } | { error: string } | AlreadyDeliveredEntry;
 
 type DestTransformOutputEntry = {
   dest_transformed_payload: unknown;
@@ -44,30 +55,48 @@ type EventTesterV2Response = {
   dest_transform_output: DestTransformOutputEntry[];
 };
 
+// Native integrations read the control-plane spelling of these keys.
+const destinationKeyOverrides: Record<string, string> = {
+  deliveryAccount: 'deliveryAccount',
+  version: 'version',
+  workspaceId: 'WorkspaceID',
+};
+
+const capitalize = (key: string): string =>
+  key === 'id' ? key.toUpperCase() : key.charAt(0).toUpperCase() + key.slice(1);
+
+const transformKey = (key: string): string => destinationKeyOverrides[key] ?? capitalize(key);
+
 export class EventTesterService {
-  private static async runDestTransform(
-    version: string,
-    dest: string,
-    events: DestTransformInput[],
-  ): Promise<DestTransformEntry[]> {
+  private static async runDestTransform({
+    version,
+    dest,
+    events,
+    isPreview,
+  }: DestTransformOptions): Promise<DestTransformEntry[]> {
     if (events.length === 0) {
       return [];
     }
-    const workspaceId = events[0].destination.WorkspaceId;
+    const workspaceId = events[0].destination.WorkspaceID;
     if (typeof workspaceId !== 'string' || !workspaceId) {
-      return [{ error: 'destination.WorkspaceId is required' }];
+      return [{ error: 'destination.WorkspaceID is required' }];
     }
 
     const inputs: RouterTransformationRequestData[] = events.map((event, idx) => ({
       message: event.message as RudderMessage,
       // Synthetic minimal metadata — the test endpoint doesn't carry full router metadata.
       // jobId must be unique per event so the batching framework can track per-event failures.
-      metadata: { workspaceId, jobId: idx + 1 } as Metadata,
+      metadata: { workspaceId, jobId: idx + 1, ...(isPreview && { isPreview: true }) } as Metadata,
       destination: event.destination as Destination,
       connection: event.connection as Connection,
     }));
 
-    const service = new NativeIntegrationDestinationService();
+    const service = ServiceSelector.getDestinationServiceByType(
+      dest,
+      workspaceId,
+      inputs[0].destination.version,
+    );
+    service.init();
     const responses = isDestinationRouterTransformEnabled(dest)
       ? await service.doRouterTransformation(inputs, dest, version, {})
       : await service.doProcessorTransformation(
@@ -81,6 +110,8 @@ export class EventTesterService {
     for (const r of responses) {
       if (r.error) {
         results.push({ error: r.error });
+      } else if ('batched' in r && r.statusCode === 299 && r.batchedRequest === undefined) {
+        results.push({ statusCode: 299, message: ALREADY_DELIVERED_MESSAGE });
       } else {
         const output = 'batched' in r ? r.batchedRequest : r.output;
         const payloads = Array.isArray(output) ? output : [output];
@@ -103,7 +134,7 @@ export class EventTesterService {
     const librariesVersionIDs = libraries
       .map((library) => library.versionId)
       .filter((versionId): versionId is string => typeof versionId === 'string');
-    const { Transformations } = destination;
+    const { Transformations, WorkspaceID } = destination;
     const transformationVersionId = Array.isArray(Transformations)
       ? Transformations[0]?.versionId
       : undefined;
@@ -117,7 +148,7 @@ export class EventTesterService {
       events.map(async (event, idx) => {
         try {
           const transformedEvents = await userTransformHandler()(
-            [event],
+            [{ ...event, metadata: { workspaceId: WorkspaceID } }],
             transformationVersionId,
             librariesVersionIDs,
           );
@@ -163,13 +194,10 @@ export class EventTesterService {
   }
 
   private static transformDestination(dest) {
-    function capitalize(s) {
-      return s === 'id' ? s.toUpperCase() : s.charAt(0).toUpperCase() + s.slice(1);
-    }
     const transformedObj: FixMe = {};
     const { destinationDefinition } = dest;
     Object.keys(dest).forEach((key) => {
-      transformedObj[capitalize(key)] = dest[key];
+      transformedObj[transformKey(key)] = dest[key];
     });
 
     const destDef = {};
@@ -212,6 +240,8 @@ export class EventTesterService {
 
         let response: FixMe = {};
         let errorFound = false;
+        let destResults: DestTransformEntry[] = [];
+        let delivered: AlreadyDeliveredEntry | undefined;
 
         if (stage.user_transform) {
           const results = await this.runUserTransform([ev], ev.destination, libraries || []);
@@ -227,15 +257,20 @@ export class EventTesterService {
 
         if (stage.dest_transform) {
           if (!errorFound) {
-            const destResults = await this.runDestTransform(version, dest, [ev]);
+            destResults = await this.runDestTransform({
+              version,
+              dest,
+              events: [ev],
+              isPreview: !stage.send_to_destination,
+            });
             const destError = destResults.find((r): r is { error: string } => 'error' in r);
             if (destError) {
               errorFound = true;
               response.dest_transformed_payload = { error: destError.error };
             } else {
-              response.dest_transformed_payload = destResults.map(
-                (r) => (r as { payload: unknown }).payload,
-              );
+              delivered = destResults.find((r): r is AlreadyDeliveredEntry => 'statusCode' in r);
+              response.dest_transformed_payload =
+                delivered ?? destResults.map((r) => ('payload' in r ? r.payload : r));
             }
           } else {
             response.dest_transformed_payload = {
@@ -245,15 +280,20 @@ export class EventTesterService {
         }
         if (stage.dest_transform && stage.send_to_destination) {
           if (!errorFound) {
-            const { responses, statuses } = await this.sendPayloadsToDestination(
-              dest,
-              response.dest_transformed_payload,
-            );
-            response = {
-              ...response,
-              destination_response: responses,
-              destination_response_status: statuses,
-            };
+            if (delivered) {
+              response.destination_response = delivered.message;
+              response.destination_response_status = delivered.statusCode;
+            } else {
+              const { responses, statuses } = await this.sendPayloadsToDestination(
+                dest,
+                response.dest_transformed_payload,
+              );
+              response = {
+                ...response,
+                destination_response: responses,
+                destination_response_status: statuses,
+              };
+            }
           } else {
             response.destination_response = {
               error: 'error encountered in dest_transformation stage. Aborting.',
@@ -312,13 +352,27 @@ export class EventTesterService {
         connection,
       }));
 
-    const destResults = await this.runDestTransform(version, dest, eventsForDestTransform);
+    const isPreview = stage.send_to_destination !== true;
+    const destResults = await this.runDestTransform({
+      version,
+      dest,
+      events: eventsForDestTransform,
+      isPreview,
+    });
 
-    const destOutput: DestTransformOutputEntry[] = destResults.map((r) =>
-      'error' in r
-        ? { dest_transformed_payload: { error: r.error } }
-        : { dest_transformed_payload: r.payload },
-    );
+    const destOutput: DestTransformOutputEntry[] = destResults.map((r) => {
+      if ('error' in r) return { dest_transformed_payload: { error: r.error } };
+      if ('statusCode' in r) {
+        return {
+          dest_transformed_payload: { statusCode: r.statusCode, message: r.message },
+          ...(stage.send_to_destination && {
+            destination_response: r.message,
+            destination_response_status: r.statusCode,
+          }),
+        };
+      }
+      return { dest_transformed_payload: r.payload };
+    });
 
     if (stage.send_to_destination) {
       const successfulPayloads: unknown[] = [];

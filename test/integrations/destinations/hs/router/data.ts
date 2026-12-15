@@ -10,7 +10,7 @@ import {
 import { destination } from './config';
 import { upsertData } from './upsertData';
 import { errorValidationData } from './errorValidationData';
-import { retlUpsertData } from './retlUpsertData';
+import { retlUpsertData, retlRecordIdData, retlConcurrentSyncsData } from './retlUpsertData';
 
 /**
  * Helpers + migrated event-stream / legacy router cases (previously eventStreamData.ts).
@@ -176,7 +176,7 @@ const esAccessTokenOnlyCfg = (accessToken: string, over: Record<string, unknown>
   ...over,
 });
 const unsupportedLegacyAuthError =
-  'HubSpot API Key authentication is no longer supported. Use Private Apps authentication.';
+  'HubSpot API Key authentication is no longer supported. Use a private app access token or service key.';
 const legacyCfg = (over: Record<string, unknown> = {}) => ({
   authorizationType: 'legacyApiKey',
   apiVersion: 'legacyApi',
@@ -903,6 +903,7 @@ const baseData: Record<string, unknown>[] = [
                           country: 'India',
                         },
                         id: '103605',
+                        objectWriteTraceId: '2',
                       },
                     ],
                   },
@@ -1921,6 +1922,7 @@ const baseData: Record<string, unknown>[] = [
                       {
                         properties: { lastname: 'Peñarete', firstname: 'Karen' },
                         id: '103689',
+                        objectWriteTraceId: '3',
                       },
                     ],
                   },
@@ -4479,4 +4481,9 @@ const baseData: Record<string, unknown>[] = [
 ];
 
 // Dedicated rETL upsert fixtures are appended after the base fixtures.
-export const data = [...baseData, ...retlUpsertData];
+export const data = [
+  ...baseData,
+  ...retlUpsertData,
+  ...retlRecordIdData,
+  ...retlConcurrentSyncsData,
+];

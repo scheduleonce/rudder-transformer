@@ -21,6 +21,11 @@ Add a `delivery.ts` only when the destination's response handling genuinely diff
   treats the whole 2xx class as success, so an unhandled one is silently reported as delivered:
   read the partner's docs for what each success-range status means rather than assuming 2xx is
   uniformly good.
+
+  The reverse also holds. Override only the statuses the partner has been **shown** to return,
+  live or in a captured `network.ts` mock. A `'2xx'` class override that aborts every success
+  status other than the documented one is speculative: it handles a response nobody has seen,
+  and if the partner ever sends one, it discards a delivery that probably succeeded.
 - **identity-keyed failures** — the response names *which* records failed rather than indexing them
 - a **real auth signal** in the body that should drive token refresh
 
@@ -134,6 +139,18 @@ turn a genuine shape change into a silent fallback instead of a visible failure.
 
 If a shape is real, mock it. If you cannot produce a mock for it, delete the branch.
 
+**A transport failure is one shape every destination gets.** With no HTTP response, the status
+comes from `nodeSysErrorToStatus` (500, or 400 for permanent and unknown codes) and the response is
+a string such as `"[ENOTFOUND] :: DNS lookup failed"`. A `'4xx'` override that reads per-item
+results (`failed_records`, `errors[]`) must not treat their absence as success; leave a string
+response to the fallback.
+
+**An empty body is a shape too.** Auth failures often come back with no body. In that case
+`no error detail returned` tells the reader nothing, but the status does. Map the statuses this
+API actually sends with an empty body to what they mean for this destination's credentials, for
+example `the API key was rejected; check the destination credentials`, and keep a plain fallback
+for the rest.
+
 Do account for **variants within the envelope you do handle** — the same API commonly returns
 `{ error: { message, type, param, code, errors[] } }` for a validation failure but `param` and
 `code` as `null` with no `errors[]` for an auth failure. Those are two paths through your
@@ -174,6 +191,18 @@ statusOverrides: {
 }
 ```
 
+**A partial accept is not a whole-batch rejection.** When the partner ingests the valid items and
+reports the rest, usually as an error list inside a 2xx, `retry(reason, { dontBatch: true })`
+re-sends the items it already accepted. Unless the partner deduplicates on an id you send, that
+duplicates every one of them. Check the partner's docs, or a live mixed batch, for whether valid
+items are kept. If they are, attribute each error to its item and return `perItem`: `success()`
+for the accepted items and `retry(…, { dontBatch: true })` or `abort(…)` for the rejected ones.
+When errors aren't indexed, look for any locator in them, such as an array index in a field path
+or a character offset into the request body, and map it against the body you posted. Fall back
+to the whole-batch `dontBatch` retry only when an error can't be attributed, and treat that as a
+known duplication cost rather than a safe default. `src/v0/destinations/rokt/delivery.ts` is
+the worked example: it uses both locator forms and falls back only when one fails.
+
 ### `perItem` is positional and 1:1
 
 **Index it off the posted request body (`ctx.request.body?.JSON`), not off the response.** The posted array is the one guaranteed to be the same length as the job list; a response array can be truncated or omitted entirely. A length mismatch makes the framework retry the whole batch rather than misattribute — correct, but a worse outcome than reading the body you sent.
@@ -200,9 +229,9 @@ Don't set these yourself:
 - **`statTags`** — the whole tag set, when every job failed the same way
 - **`authErrorCategory`** — from the auth refinements only
 
-## Transport stays in `networkHandler.ts`
+## Enrolled v1 delivery uses the framework transport
 
-Only *response handling* moves. A destination that **already has** a handler building its HTTP request at delivery time (SDK call, URL derived from `params`, custom `processAxiosResponse`) keeps `proxy` / `prepareProxy` / `processAxiosResponse` there — `deliver()` in `src/services/destination/nativeIntegration.ts` resolves the network handler and calls `proxy()` / `processAxiosResponse()` *before* it consults `isDestinationIntegrationEnabled`, and `DestinationIntegration` exposes no transport hook to move that into.
+For a destination/workspace where `isDestinationIntegrationEnabled` is true and the request is a v1 proxy request, transform, transport, and response handling move together: `deliver()` resolves the `DestinationIntegration` delivery spec, runs `prepareRequest`, sends through the framework's shared `proxyRequest`, and converts the result with the delivery response helpers.
 
 This whole section is about **migrations**. For a destination being built new, see "A new destination gets no `networkHandler.ts`" below — the answer there is always no.
 
@@ -219,10 +248,11 @@ cutoff on its own; two things still send traffic through it:
   for a batching-GA destination, because the framework answers with a `DeliveryV1Response` that
   a v0 caller cannot parse.
 
-`customerio`, `braze_audience`, `iterable_audience`, `google_adwords_enhanced_conversions` and
-`reddit_audience` are all batching-GA today and still carry both a `delivery.ts` and a
-`src/v1/destinations/<dest>/networkHandler.ts` (gaec keeps a v0 one too) — now for the **second**
-reason only. The handler is deletable once v0 proxy traffic is confirmed dead for the destination.
+`customerio`, `braze_audience`, `iterable_audience` and `reddit_audience` are all batching-GA today
+and still carry both a `delivery.ts` and a `src/v1/destinations/<dest>/networkHandler.ts` — now for
+the **second** reason only. GAEC's destination-specific handlers were deleted after framework
+transport became its only supported path. A retained handler is deletable once v0 proxy traffic is
+confirmed dead for the destination.
 
 ### A new destination gets no `networkHandler.ts`
 
@@ -240,9 +270,9 @@ unenrolled workspaces, so nothing above applies to it. Build it framework-native
 **If it looks like you need one, that is a framework gap — raise it, don't fork around it.** Two
 cases come up, and neither is a licence to hand-write a handler:
 
-- **Transport the framework cannot express** — an SDK call, a URL derived from `params`. Framework
-  delivery replaces response *interpretation* only, and `deliver()` runs transport before it
-  consults the predicate at all, so a handler written here would sit on the delivery path forever.
+- **Transport the framework cannot express** — for example, an SDK-only call. Enrolled v1 delivery
+  uses the framework's shared HTTP proxy, so URLs derived from event data belong in `transformEvent`
+  and delivery-only headers belong in `prepareRequest`; an SDK-only transport is a framework gap.
 - **OAuth on the v0 proxy path.** A v0 request bypasses `delivery.ts`, and `genericNetworkHandler`
   throws a bare `NetworkError` with no `authErrorCategory`, so a 401 there aborts the batch without
   requesting a token refresh. This is a **known gap in the framework**, not a reason to grow a

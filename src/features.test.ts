@@ -28,18 +28,32 @@ describe('features destination capabilities', () => {
     );
     expect(defaultFeaturesConfig.transformerProxy).toMatchObject({
       EVERFLOW: true,
+      POSTHOG: true,
+      REDDIT_AUDIENCE: true,
+      ZENDESK: true,
     });
+    expect(defaultFeaturesConfig.transformerProxy).not.toHaveProperty('CUSTOM_AUDIENCE');
+    expect(defaultFeaturesConfig.transformerProxy).not.toHaveProperty('HTTP');
     expect(getGaDestinationIntegrations()).toEqual({
       GOOGLE_ADWORDS_ENHANCED_CONVERSIONS: true,
       POSTHOG: true,
       CUSTOM_AUDIENCE: true,
       ITERABLE_AUDIENCE: true,
       BRAZE_AUDIENCE: true,
+      GAINSIGHT_PX_AUDIENCE: true,
       REDDIT_AUDIENCE: true,
+      PINTEREST_AUDIENCE: true,
+      HS_AUDIENCE: true,
+      MARKETO_AUDIENCE: true,
       EVERFLOW: true,
       OPENAI_ADS: true,
       TEST_DESTINATION: true,
       CUSTOMERIO: true,
+      TOPSORT: true,
+      ROKT: true,
+      PUSHWOOSH: true,
+      HTTP: true,
+      ZENDESK: true,
     });
   });
 
@@ -55,6 +69,25 @@ describe('features destination capabilities', () => {
       ...Object.keys(defaultFeaturesConfig.transformerProxy),
     ];
     expect(allDestinations.filter((destination) => !isValidDestination(destination))).toEqual([]);
+  });
+
+  it('advertises transformerProxy for batching-framework GA destinations unless disabled', () => {
+    Object.keys(getGaDestinationIntegrations())
+      .filter((destination) => !['CUSTOM_AUDIENCE', 'HTTP'].includes(destination))
+      .forEach((destination) => {
+        expect(defaultFeaturesConfig.transformerProxy).toHaveProperty(destination, true);
+      });
+    expect(defaultFeaturesConfig.transformerProxy).not.toHaveProperty('CUSTOM_AUDIENCE');
+  });
+
+  it('advertises proxy delivery for PINTEREST_AUDIENCE so a 401 can refresh the token (D12)', () => {
+    expect(defaultFeaturesConfig.routerTransform).toHaveProperty('PINTEREST_AUDIENCE', true);
+    expect(defaultFeaturesConfig.transformerProxy).toHaveProperty('PINTEREST_AUDIENCE', true);
+  });
+
+  it('advertises proxy delivery for GAINSIGHT_PX_AUDIENCE so no Router env flag is needed', () => {
+    expect(defaultFeaturesConfig.routerTransform).toHaveProperty('GAINSIGHT_PX_AUDIENCE', true);
+    expect(defaultFeaturesConfig.transformerProxy).toHaveProperty('GAINSIGHT_PX_AUDIENCE', true);
   });
 
   // A destination may only declare transformerProxy if it implements the proxy itself: either a
@@ -97,7 +130,7 @@ describe('features destination capabilities', () => {
   // the map: declaring them would turn proxy delivery on for the first time, which is a rollout
   // rather than the config consolidation this map exists for.
   it('excludes destinations that implement a proxy handler but have never been enabled', () => {
-    ['CLICKSEND', 'MONDAY', 'POSTSCRIPT', 'FB', 'REDDIT_AUDIENCE', 'GA'].forEach((destination) => {
+    ['CLICKSEND', 'MONDAY', 'POSTSCRIPT', 'FB', 'GA'].forEach((destination) => {
       expect(defaultFeaturesConfig.transformerProxy).not.toHaveProperty(destination);
     });
   });

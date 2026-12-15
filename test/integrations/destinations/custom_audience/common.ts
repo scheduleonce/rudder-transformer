@@ -1,12 +1,15 @@
+import type { Destination } from '../../../../src/types/controlPlaneConfig';
 import { HashingType } from '../../../../src/v0/util/audienceUtils';
-import { AUTHENTICATION_TYPES } from '../../../../src/v0/destinations/custom_audience/constants';
+import { ACCOUNT_DEFINITION_NAMES } from '../../../../src/v0/destinations/custom_audience/constants';
 import type {
   ActionConfig,
   CustomAudienceConnection,
   CustomAudienceDestination,
   UpdateActionConfig,
 } from '../../../../src/v0/destinations/custom_audience/types';
-import { bearerToken } from './maskedSecrets';
+import { accountApiKeyValue, accountBearerToken } from './maskedSecrets';
+
+type ComponentCustomAudienceDestination = CustomAudienceDestination & Destination;
 
 export const destType = 'custom_audience';
 const destTypeInUpperCase = 'CUSTOM_AUDIENCE';
@@ -30,11 +33,11 @@ const deleteActionConfig: ActionConfig = {
   fields: [{ name: 'email', hashType: HashingType.SHA256, isRequired: true, isCustom: false }],
 };
 
-export const destination: CustomAudienceDestination = {
+export const destination: ComponentCustomAudienceDestination = {
   Config: {
     baseUrl: 'https://api.example.com',
-    authenticationType: AUTHENTICATION_TYPES.BEARER_TOKEN,
-    bearerToken,
+    authenticationEnabled: true,
+    rudderAccountId: 'account-1',
     headers: [{ key: 'X-App', value: 'rudderstack' }],
     actions: {
       insert: insertActionConfig,
@@ -53,6 +56,12 @@ export const destination: CustomAudienceDestination = {
   Name: destTypeInUpperCase,
   Transformations: [],
   WorkspaceID: 'ws-1',
+  deliveryAccount: {
+    id: 'account-1',
+    accountDefinitionName: ACCOUNT_DEFINITION_NAMES.BEARER_TOKEN,
+    options: {},
+    secret: { bearerToken: accountBearerToken },
+  },
 };
 
 export const connection: CustomAudienceConnection = {
@@ -68,14 +77,104 @@ export const connection: CustomAudienceConnection = {
   },
 };
 
+// A second rETL sync on the same destination, targeting a different audience.
+export const secondConnection: CustomAudienceConnection = {
+  ...connection,
+  sourceId: 'src-2',
+  config: {
+    destination: { ...connection.config.destination, audienceId: 'aud-77' },
+  },
+};
+
+// generateRecordPayload hardcodes context.sources.job_id. Concurrent rETL syncs are told apart only
+// by their source job, so each sync's rows carry their own job ID on the message.
+const sourceJobContext = (jobId: string) => ({
+  sources: { job_id: jobId, version: 'local', job_run_id: 'jobRunId', task_run_id: 'taskRunId' },
+});
+export const firstSourceJobContext = sourceJobContext('source-job-1');
+export const secondSourceJobContext = sourceJobContext('source-job-2');
+
 export const headers = {
   'Content-Type': 'application/json',
   'X-App': 'rudderstack',
-  Authorization: `Bearer ${bearerToken}`,
+  Authorization: `Bearer ${accountBearerToken}`,
+};
+
+export const accountManagedDestination = destination;
+
+export const accountManagedHeaders = {
+  'Content-Type': 'application/json',
+  'X-App': 'rudderstack',
+  Authorization: `Bearer ${accountBearerToken}`,
+};
+
+export const oauthLinkedDestination: ComponentCustomAudienceDestination = {
+  ...destination,
+  deliveryAccount: {
+    id: 'account-1',
+    accountDefinitionName: ACCOUNT_DEFINITION_NAMES.CLIENT_CREDENTIALS,
+    options: {},
+    secret: {},
+  },
+};
+
+export const accountManagedApiKeyDestination: ComponentCustomAudienceDestination = {
+  ...destination,
+  Config: {
+    ...destination.Config,
+    rudderAccountId: 'account-1',
+  },
+  deliveryAccount: {
+    id: 'account-1',
+    accountDefinitionName: ACCOUNT_DEFINITION_NAMES.API_KEY,
+    options: { apiKeyName: 'X-Account-Key' },
+    secret: { apiKeyValue: accountApiKeyValue },
+  },
+};
+
+export const accountManagedApiKeyHeaders = {
+  'Content-Type': 'application/json',
+  'X-App': 'rudderstack',
+  'X-Account-Key': accountApiKeyValue,
+};
+
+export const authenticationDisabledDestination: ComponentCustomAudienceDestination = {
+  ...destination,
+  Config: {
+    ...destination.Config,
+    authenticationEnabled: false,
+    rudderAccountId: 'account-1',
+  },
+  deliveryAccount: {
+    id: 'account-1',
+    accountDefinitionName: ACCOUNT_DEFINITION_NAMES.BEARER_TOKEN,
+    options: {},
+    secret: { bearerToken: accountBearerToken },
+  },
+};
+
+export const authenticationDisabledHeaders = {
+  'Content-Type': 'application/json',
+  'X-App': 'rudderstack',
 };
 
 export const insertEndpoint = 'https://api.example.com/audiences/aud-42/members';
 export const deleteEndpoint = 'https://api.example.com/audiences/aud-42/members';
+export const secondConnectionInsertEndpoint = 'https://api.example.com/audiences/aud-77/members';
+
+const asComponentDestination = (
+  customAudienceDestination: CustomAudienceDestination,
+): ComponentCustomAudienceDestination =>
+  customAudienceDestination as ComponentCustomAudienceDestination;
+
+export const componentDestination = asComponentDestination(destination);
+export const componentAccountManagedDestination = asComponentDestination(accountManagedDestination);
+export const componentAccountManagedApiKeyDestination = asComponentDestination(
+  accountManagedApiKeyDestination,
+);
+export const componentAuthenticationDisabledDestination = asComponentDestination(
+  authenticationDisabledDestination,
+);
 
 // Variants used by router tests that exercise customMappings injection
 // and isHashRequired hashing.
@@ -99,7 +198,7 @@ export const extraTargetCustomMappingsConnection: CustomAudienceConnection = {
   },
 };
 
-export const customMappingsDestination: CustomAudienceDestination = {
+export const customMappingsDestination: ComponentCustomAudienceDestination = {
   ...destination,
   Config: {
     ...destination.Config,
@@ -136,7 +235,7 @@ const useInsertConfigUpdateAction: UpdateActionConfig = {
   useInsertConfig: true,
 };
 
-export const useInsertConfigDestination: CustomAudienceDestination = {
+export const useInsertConfigDestination: ComponentCustomAudienceDestination = {
   ...destination,
   Config: {
     ...destination.Config,
@@ -148,25 +247,26 @@ export const useInsertConfigDestination: CustomAudienceDestination = {
   },
 };
 
-export const useInsertConfigWithRequiredInsertFieldDestination: CustomAudienceDestination = {
-  ...destination,
-  Config: {
-    ...destination.Config,
-    actions: {
-      insert: {
-        ...insertActionConfig,
-        fields: [
-          ...insertActionConfig.fields,
-          {
-            name: 'externalId',
-            hashType: HashingType.NONE,
-            isRequired: true,
-            isCustom: false,
-          },
-        ],
+export const useInsertConfigWithRequiredInsertFieldDestination: ComponentCustomAudienceDestination =
+  {
+    ...destination,
+    Config: {
+      ...destination.Config,
+      actions: {
+        insert: {
+          ...insertActionConfig,
+          fields: [
+            ...insertActionConfig.fields,
+            {
+              name: 'externalId',
+              hashType: HashingType.NONE,
+              isRequired: true,
+              isCustom: false,
+            },
+          ],
+        },
+        update: useInsertConfigUpdateAction,
+        delete: deleteActionConfig,
       },
-      update: useInsertConfigUpdateAction,
-      delete: deleteActionConfig,
     },
-  },
-};
+  };

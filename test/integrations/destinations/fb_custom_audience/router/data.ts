@@ -7,9 +7,13 @@ import {
   rETLRecordV2RouterInvalidRequestWithValueBasedAudience,
   rETLRecordV2RouterInvalidRequestWithLookalikeValue,
   rETLRecordV2RouterMissingAccessTokenRequest,
+  rETLRecordV2ConcurrentSyncsRouterRequest,
+  destinationV2,
 } from './rETL';
+import { appSecretProof, secret1, secret2 } from '../maskedSecrets';
 import { mockFns } from '../mocks';
 import { defaultAccessToken } from '../../../common/secrets';
+import sha256 from 'sha256';
 import { generateMetadata } from '../../../testUtils';
 import {
   esDestinationAudience,
@@ -50,7 +54,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -103,7 +107,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -177,7 +181,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -230,7 +234,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -327,7 +331,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -392,7 +396,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -441,7 +445,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -574,9 +578,8 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
-                    appsecret_proof:
-                      'd103874f3b5f01f57c4f84edfb96ac94055da8f83c2b45e6f26dafca9188ff4d',
+                    access_token: secret1,
+                    appsecret_proof: appSecretProof,
                     appsecret_time: 1697328000,
                   },
                   body: {
@@ -632,8 +635,8 @@ export const data = [
               statusCode: 200,
               destination: {
                 Config: {
-                  accessToken: 'ABC',
-                  appSecret: 'dummySecret',
+                  accessToken: secret1,
+                  appSecret: secret2,
                   disableFormat: false,
                   isHashRequired: true,
                   isRaw: false,
@@ -667,9 +670,8 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
-                    appsecret_proof:
-                      'd103874f3b5f01f57c4f84edfb96ac94055da8f83c2b45e6f26dafca9188ff4d',
+                    access_token: secret1,
+                    appsecret_proof: appSecretProof,
                     appsecret_time: 1697328000,
                   },
                   body: {
@@ -709,8 +711,8 @@ export const data = [
               statusCode: 200,
               destination: {
                 Config: {
-                  accessToken: 'ABC',
-                  appSecret: 'dummySecret',
+                  accessToken: secret1,
+                  appSecret: secret2,
                   disableFormat: false,
                   isHashRequired: true,
                   isRaw: false,
@@ -744,9 +746,8 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
-                    appsecret_proof:
-                      'd103874f3b5f01f57c4f84edfb96ac94055da8f83c2b45e6f26dafca9188ff4d',
+                    access_token: secret1,
+                    appsecret_proof: appSecretProof,
                     appsecret_time: 1697328000,
                   },
                   body: {
@@ -818,8 +819,8 @@ export const data = [
               statusCode: 200,
               destination: {
                 Config: {
-                  accessToken: 'ABC',
-                  appSecret: 'dummySecret',
+                  accessToken: secret1,
+                  appSecret: secret2,
                   disableFormat: false,
                   isHashRequired: true,
                   isRaw: false,
@@ -907,7 +908,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -939,7 +940,7 @@ export const data = [
               metadata: [generateMetadata(1), generateMetadata(2), generateMetadata(3)],
               destination: {
                 Config: {
-                  accessToken: 'ABC',
+                  accessToken: secret1,
                   disableFormat: false,
                   isHashRequired: true,
                   isRaw: false,
@@ -1163,7 +1164,7 @@ export const data = [
                   endpointPath: 'users',
                   headers: {},
                   params: {
-                    access_token: 'ABC',
+                    access_token: secret1,
                   },
                   body: {
                     JSON: {
@@ -1224,7 +1225,7 @@ export const data = [
               statusCode: 200,
               destination: {
                 Config: {
-                  accessToken: 'ABC',
+                  accessToken: secret1,
                   disableFormat: false,
                   isHashRequired: true,
                   isRaw: false,
@@ -1410,6 +1411,93 @@ export const data = [
                 destinationId: 'default-destinationId',
                 workspaceId: 'default-workspaceId',
               },
+            },
+          ],
+        },
+      },
+    },
+  },
+  {
+    id: 'fb-custom-audience-router-test-concurrent-syncs',
+    name: 'fb_custom_audience',
+    description: 'rETL record V2 guards concurrent syncs reaching the wrong list (ACT2-1257)',
+    scenario: 'Framework+Business',
+    successCriteria:
+      'Records from two source jobs on two connections form two requests, each sent to its own connection audienceId',
+    feature: 'router',
+    module: 'destination',
+    version: 'v0',
+    input: {
+      request: {
+        body: rETLRecordV2ConcurrentSyncsRouterRequest,
+      },
+    },
+    output: {
+      response: {
+        status: 200,
+        body: {
+          output: [
+            {
+              batched: true,
+              batchedRequest: [
+                {
+                  version: '1',
+                  type: 'REST',
+                  method: 'POST',
+                  endpoint: 'https://graph.facebook.com/v25.0/23848494844100489/users',
+                  endpointPath: 'users',
+                  headers: {},
+                  params: {
+                    access_token: secret1,
+                  },
+                  body: {
+                    JSON: {
+                      payload: {
+                        schema: ['EMAIL', 'FI'],
+                        data: [[sha256('first@sync.com'), sha256('ab')]],
+                      },
+                    },
+                    JSON_ARRAY: {},
+                    XML: {},
+                    FORM: {},
+                  },
+                  files: {},
+                },
+              ],
+              metadata: [{ ...generateMetadata(1), sourceId: '2MUWghI7u85n91dd1qzGyswpZan' }],
+              destination: destinationV2,
+              statusCode: 200,
+            },
+            {
+              batched: true,
+              batchedRequest: [
+                {
+                  version: '1',
+                  type: 'REST',
+                  method: 'POST',
+                  endpoint: 'https://graph.facebook.com/v25.0/23848494844100490/users',
+                  endpointPath: 'users',
+                  headers: {},
+                  params: {
+                    access_token: secret1,
+                  },
+                  body: {
+                    JSON: {
+                      payload: {
+                        schema: ['EMAIL', 'FI'],
+                        data: [[sha256('second@sync.com'), sha256('cd')]],
+                      },
+                    },
+                    JSON_ARRAY: {},
+                    XML: {},
+                    FORM: {},
+                  },
+                  files: {},
+                },
+              ],
+              metadata: [{ ...generateMetadata(2), sourceId: '2MUWghI7u85n91dd1qzGyswpZbo' }],
+              destination: destinationV2,
+              statusCode: 200,
             },
           ],
         },

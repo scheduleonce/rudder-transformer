@@ -26,9 +26,10 @@ A new destination is:
   judgement call: see
   `.claude/skills/batching-framework-delivery/SKILL.md#a-new-destination-gets-no-networkhandlerts`,
   including what to do when it looks like you need one.
-- **Registered `{ routerTransform: true, batching: true }` in `src/features.ts`** from day one —
-  plus `transformerProxy: true` if delivery goes through the transformer proxy (see
-  "Enabling the Framework" below). A new destination is GA on the framework immediately, so the
+- **Registered `{ routerTransform: true, batching: true }` in `src/features.ts`** from day one.
+  Batching destinations advertise transformer-proxy delivery by default; set
+  `transformerProxy: false` only for a confirmed direct-delivery exception (see "Enabling the
+  Framework" below). A new destination is GA on the framework immediately, so the
   `{DEST}_BATCHING_FRAMEWORK_ENABLED_WORKSPACE_IDS` rollout flag — which exists for migrating an
   existing destination — does not apply.
 - **`transformAtV1: router`** in its `rudder-integrations-config` definition. The framework only
@@ -68,7 +69,7 @@ processDestinationIntegration()      [framework orchestrator]
     |
 DestinationIntegration<TBody>        [your integration class]
     |--- getInputSchema()            → Zod schema for upfront validation
-    |--- transformEvent()            → per-event transform → TransformedEvent<TBody>
+    |--- transformEvent()            → awaited per-event transform → payload(s) or AlreadyDelivered
     |--- getBatchStrategy()          → batch strategy factory
     |
 Framework groups by composite key:  (endpoint, method, headers, params, internalGroupKey)
@@ -124,38 +125,39 @@ transform, **reuse it — do not reimplement the payload logic in `routerTransfo
   `body.JSON`, and pass `endpoint`/`method`/`headers`/`params` straight through. `posthog` is the
   canonical example (it reuses `processEvent` from its transform). `wrapBody` then re-assembles the
   array wrapper the API expects.
-- Legacy transforms are often declared `async` but do no real I/O. Since `transformEvent` must be
-  synchronous, drop the cosmetic `async`/`await` from the reused chain so it returns directly.
-  Callers that `await` a now-plain value are unaffected.
+- Legacy transforms may be synchronous or asynchronous. The framework awaits `transformEvent`,
+  so reuse the existing chain without removing `async`/`await` just to satisfy the framework.
+  Cache any lookup I/O done per event, so a router batch doesn't make one call per job.
 - **Keep the legacy `processRouterDest` exported.** During pre-GA env-var rollout the destination
   falls back to it for workspaces not yet enabled, so it must stay functional.
 
 ## DestinationIntegration Abstract Class
 
 ```typescript
-import { DestinationIntegration } from '../../../services/destination/destinationIntegration/destinationIntegration';
+import { DestinationIntegration, type AlreadyDelivered, type TransformedEvent } from '../../../services/destination/destinationIntegration/destinationIntegration';
 
 // Type parameters:
 //   TBody         — shape of each item in the batch (your per-event payload)
-//   TConfig       — destination config type (from destination.Config)
-//   TConnectionConfig — connection config type (from connection.config)
+//   TInputSchema  — destination router input schema (defaults to a generic schema)
+// myInputSchema is built with makeRouterInputSchema, as described below.
 
-class MyIntegration extends DestinationIntegration<TBody, TConfig, TConnectionConfig> {
+class MyIntegration extends DestinationIntegration<TBody, typeof myInputSchema> {
   // MUST implement these three methods:
 
   transformEvent(
     input: RouterTransformationRequestData,
-  ): TransformedEvent<TBody> | TransformedEvent<TBody>[];
-  // Transform a single input event into one or more intermediate payloads.
-  // Throw InstrumentationError for bad input — framework wraps it into error response.
-  // MUST be synchronous — the framework calls transformEvent WITHOUT awaiting it
-  // (see transformEvents in destinationIntegration.ts). Never make it async / return a Promise;
-  // an async transformEvent would push a Promise as the payload and silently corrupt the batch.
+  ): TransformedEvent<TBody> | TransformedEvent<TBody>[] | AlreadyDelivered |
+     Promise<TransformedEvent<TBody> | TransformedEvent<TBody>[] | AlreadyDelivered>;
+  // Transform one input into payload(s), or return { alreadyDelivered: true } when
+  // it was delivered during transformation and no request remains. The marker must
+  // stand alone, never in a payload array and never alongside request fields.
+  // Sync and async results are both supported: transformEvents awaits each input.
+  // Throw InstrumentationError for bad input — framework wraps it into an error response.
 
   getBatchStrategy(endpoint: string): BatchStrategy<TBody>;
   // Return a batch strategy instance that defines how events are chunked and wrapped.
 
-  getInputSchema(): ZodType;
+  getInputSchema(): typeof myInputSchema;
   // Return a Zod schema for input validation (run before transformEvent).
 }
 
@@ -164,7 +166,10 @@ export const Integration = MyIntegration;
 
 Build the schema with `makeRouterInputSchema({ message, destinationConfig?, connectionConfig? })` — a single message variant plus optional destination/connection config. Hybrid record + event-stream destinations extend `VDMV2ObjectDestination`, which unions two such schemas for you.
 
-### Required config fields are `z.string().min(1)`
+### Required config fields (credentials, account ids) are `z.string().min(1)`
+
+This covers destination and connection config the customer sets up. Event fields follow a
+different rule; see the next section.
 
 `z.string()` accepts `''`. For a credential or an account identifier that means an unconfigured
 destination passes schema validation and the emptiness surfaces on the wire — an empty bearer
@@ -188,6 +193,18 @@ const DestinationConfigSchema = z.object({
   pixelId: z.string().optional(),
 });
 ```
+
+### Event fields: require only what the partner rejects without
+
+The message schema and `transformEvent` are where event validation lands, and every rule there
+drops an event the customer sent. Make an event field required, cap its size, or narrow its type
+only when the partner has been **shown** to reject the request without it, by a live call or a
+mock captured from one. Documentation is not enough, even a documented error for the missing
+field or a documented per-item size cap. Until it is shown, leave the field optional and omit
+it from the payload when it is absent, don't add the size check, and coerce a convertible type
+instead of rejecting it. This holds when speccing a destination as much as when implementing
+one. The full rule, with the request to send before adding a check, is in
+`.claude/skills/event-transformation/SKILL.md#reject-only-what-the-partner-rejects`.
 
 ### Read credentials off `this.destination.Config`, without a cast
 
@@ -217,7 +234,7 @@ type TransformedEvent<TBody> = {
 };
 ```
 
-The framework groups all `TransformedEvent` objects by a composite key of `(endpoint, method, headers, params, internalGroupKey)`. Events in the same group are batched together.
+The framework groups all `TransformedEvent` objects by a composite key of `(endpoint, method, headers, params, internalGroupKey)`. Events in the same group are batched together. When `transformEvent` performs delivery itself, return `{ alreadyDelivered: true }` instead of a request: after failures and request-bearing jobs are resolved, the framework emits one request-free 299 per surviving job to report delivery already performed; the framework's delivery path does not run for that job. A job with a failure or a request-bearing response never also gets a 299.
 
 > **Put batch-invariant fields in `headers`/`params`.** Anything that must be identical across a batch (auth token, account/customer IDs, target action, API resource being addressed) belongs in `headers` or `params` so the composite key naturally keeps incompatible events apart. You usually don't need `internalGroupKey` if these already carry the distinguishing values.
 
@@ -423,18 +440,18 @@ and `transformerProxy` — and each derived map and `defaultFeaturesConfig` sect
 it. The rule above is not specific to the batching map: whenever it looks like a destination needs
 adding to a list in `src/constants/`, the change belongs in `features.ts`.
 
-Declare `transformerProxy: true` when the destination's delivery goes through the transformer
-proxy rather than rudder-server delivering the payload itself:
+Batching destinations advertise `transformerProxy` by default. Use the explicit `false` override
+only when batching transform output is still delivered directly by rudder-server:
 
 ```typescript
-<DEST_NAME_UPPER>: { routerTransform: true, batching: true, transformerProxy: true },
+CUSTOM_AUDIENCE: { routerTransform: true, batching: true, transformerProxy: false },
 ```
 
-`features.test.ts` enforces that a destination may only declare it if it actually implements the
-proxy. **`batching: true` satisfies that on its own** — the framework owns delivery outright, so a
-batching destination implements the proxy however its `delivery` spec is laid out, and one
-declaring no spec at all still qualifies. You do not need a `networkHandler.ts` to earn the
-capability, and writing one to "support" it is exactly the anti-pattern in
+`features.test.ts` enforces that a destination may only advertise the proxy if it actually
+implements it. Unless explicitly disabled, **`batching: true` satisfies that on its own** — the
+framework owns delivery outright, so a batching destination implements the proxy however its
+`delivery` spec is laid out, and one declaring no spec at all still qualifies. You do not need a
+`networkHandler.ts` to earn the capability, and writing one to "support" it is exactly the anti-pattern in
 `.claude/skills/batching-framework-delivery/SKILL.md#a-new-destination-gets-no-networkhandlerts`.
 
 ### One gate, both halves
@@ -477,22 +494,30 @@ same predicate as the transform, per "One gate, both halves" above.
 
 ### If you just batched a destination that had a network handler
 
-Only *response handling* moves onto the class; transport (`proxy` / `prepareProxy` /
-`processAxiosResponse`) stays in `networkHandler.ts`. When the handler builds the request at delivery
-time, `transformEvent`'s `endpoint` is typically an unused placeholder — the handler derives the real
-URL from `params`. If instead it reads the endpoint from the payload, set it normally.
+For an enrolled **v1** request, transport and response handling move onto the class together:
+`deliver()` uses the integration's optional `prepareRequest`, the shared HTTP proxy, and its delivery
+spec. `transformEvent` must therefore emit the real endpoint and an HTTP-ready request. Use
+`prepareRequest` only for delivery-time material that must not be persisted, such as a developer
+token.
 
-- **Audit the transport for single-item assumptions.** Pre-batching it received one item per request
-  and often hard-codes index `0` (e.g. `set(body.JSON, 'items[0].field', ...)`). Once batched,
-  `items` is an array of N — iterate the whole array. The single-item case collapses to an array of
-  one, so legacy traffic is unaffected (a safe, ungated change).
-- **Don't gate transport changes on the batching predicate**; make them correct for both 1 and N
-  items. `deliver()` does read `isDestinationIntegrationEnabled`, but only *after* `proxy()` and
-  `processAxiosResponse()` have already run — transport is chosen by `networkHandlerFactory`, not by
-  the predicate — and the same handler still serves v0 proxy requests and any pre-GA workspace.
+That means a platform-level secret the transform never sees: gaec's `developer-token` comes from
+the environment (`google_adwords_enhanced_conversions/delivery.ts`). It does not cover:
 
-Cover this with a focused unit test that mocks the delivery SDK/client and asserts the per-item field
-is set on **every** item (cheaper and more direct than a full dataDelivery mock).
+- **The destination's own credentials.** An API key or Basic auth pair from
+  `destination.Config` goes into `transformEvent`'s `headers`, like every other destination.
+- **Re-validating at send time.** The endpoint, host and config fields checked in
+  `getInputSchema`/`transformEvent` are already guaranteed by the time the request is sent. A
+  second check in `prepareRequest` is dead code, and it can fail in a place the transform tests
+  never exercise.
+
+Keep the legacy `networkHandler` only while v0 proxy requests or unenrolled pre-GA workspaces still
+need it. Audit that path for single-item assumptions if it can receive batches, but do not make the
+framework request depend on handler-only URL construction or SDK transport. If the partner genuinely
+cannot use the shared HTTP proxy, treat that as a framework gap rather than splitting v1 ownership
+between the class and handler.
+
+Cover both boundaries: a v1 test proving the framework prepares, sends, and interprets the request,
+and a v0 test proving the legacy handler remains selected.
 
 ## Partners that reject the whole batch
 
@@ -649,8 +674,17 @@ Use `InstrumentationError` for bad input data (no retry), `ConfigurationError` f
 
 Validating in `transformEvent()` is what keeps a known-bad event out of a batch in the first
 place — it fails one job while the rest of the batch still ships. For partners that reject the
-whole request on one bad item, pair it with the networkHandler fallback above; transform-time
-checks cannot cover rules the partner has and you don't.
+whole request on one bad item, pair it with the `delivery.ts` verdict above (or the legacy
+`networkHandler` fallback for non-framework destinations); transform-time checks cannot cover
+rules the partner has and you don't.
+
+### Lookup failures in `transformEvent()`
+
+Throw lookup failures with the status from `processAxiosResponse`; the framework turns it into the
+job's status. With no HTTP response the status comes from `nodeSysErrorToStatus` and `response` is
+a string. Handle only the partner's documented "not found"; never treat other failures as "not
+found", hard-code `|| 400`, or read the body before a 2xx. Reference:
+`src/v0/destinations/hs_audience/lookup.ts`; test a 5xx and a rejected `{ code: 'EPIPE' }`.
 
 ## Metrics
 
