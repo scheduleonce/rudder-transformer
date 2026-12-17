@@ -50,18 +50,6 @@ jobs:
           echo "UT Tag Name: branch-$tag_name_ut"
           echo "tag_name_ut=branch-$tag_name_ut" >> $GITHUB_OUTPUT
 
-      - name: Echo message
-        shell: bash
-        run: |
-          echo "Running the github check"
-          echo "$HOME"
-          echo "$NPM_TOKEN" | cut -c 1-4
-          echo "$AZURE_CREDENTIALS" | cut -c 1-4
-          echo "$GITHUB_TOKEN" | cut -c 1-4
-          echo "$GIT_AUTHOR_NAME" | cut -c 1-4
-          echo "$REGISTRY_PASSWORD" | cut -c 1-4
-          echo "$DOCKER_REGISTRY" | cut -c 1-4
-
   build-transformer-image:
     name: Build Transformer Docker Image - PR
     permissions:
