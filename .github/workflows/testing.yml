@@ -8,6 +8,7 @@ on:
       - staging-app2
       - 'team/**'
       - '**/story/**'
+      - main
 
 permissions:
   actions: read
