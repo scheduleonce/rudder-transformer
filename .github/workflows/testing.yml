@@ -1,0 +1,50 @@
+name: CI Changes related to node PRs.....
+
+on:
+  pull_request:
+    branches:
+      - master
+      - qa
+      - staging-app2
+      - 'team/**'
+      - '**/story/**'
+      - main
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  DOCKER_REGISTRY: "dockeronce.azurecr.io"
+  DOCKER_ORG: "kubernetes"
+  DOTNET_INSTALL_DIR: "./.node"
+
+jobs:
+  ci-check:
+    runs-on: once-ui-runner-scale-set
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Azure CLI
+        shell: bash
+        run: |
+          if ! command -v az &>/dev/null; then
+            echo "Installing Azure CLI..."
+            curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
+          fi
+      
+      - name: Echo message
+        shell: bash
+        run: |
+          echo "Running the github check"
+          echo "$HOME"
+          echo "$NPM_TOKEN" | cut -c 1-4
+          echo "$AZURE_CREDENTIALS" | cut -c 1-4
+          echo "$GITHUB_TOKEN" | cut -c 1-4
+          echo "$GIT_AUTHOR_NAME" | cut -c 1-4
+          echo "$REGISTRY_PASSWORD" | cut -c 1-4
+          echo "$DOCKER_REGISTRY" | cut -c 1-4
