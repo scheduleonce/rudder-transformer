@@ -121,7 +121,7 @@
     "sqlstring": "^2.3.3",
     "stacktrace-parser": "^0.1.10",
     "truncate-utf8-bytes": "^1.0.2",
-    "ua-parser-js": "^1.0.37",
+    "ua-parser-js": "^1.0.42",
     "unset-value": "^2.0.1",
     "uuid": "^11.1.0",
     "valid-url": "^1.0.9",
